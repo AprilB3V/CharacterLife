@@ -118,6 +118,12 @@
 - P07 通过是因为聊天路径根本不签发事实，属于结构性通过，不代表做过验证。
 - 现有回归：`npm test` **543/543 通过**（新增的情景集结构测试另计 4 条）。
 
+### 5.1 合入 telegram 分支后的新基线（阶段 B 的对照基准）
+
+2026-11-22 `feat/telegram-adapter` 已提交并合入 `exp/m0-baseline`（`eff641a`），X01 修复随之进入主线（`077aa0d`）。本分支已变基到该提交上。重跑结果写在 `docs/conduct/baseline-mainline.json`：**19 通过、8 失败、13 未运行**。与上表相比只有 X01 转为通过，其余结论不变。
+P01 仍判为失败，因为合并窗口位于 `report-server.ts`，基线脚本是直接在网关层回放的。阶段 C 需要补一组经过 report-server 的回放，才能评估这一项。
+`npm test` 596/596 通过。
+
 ## 6. 阶段 B 实施方案（待确认）
 
 **插入位置**：`MessageGateway.handleMessage` 中去重、限流之后，`resolveOrCreate` 之前。理由：被忽略的消息既不创建实例，也不调用模型。think 路径不动，它已有 `decideThought`。
