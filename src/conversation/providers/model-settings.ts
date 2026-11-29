@@ -188,7 +188,7 @@ export function providerFromProfile(profile: ModelProfile, env: NodeJS.ProcessEn
             : `配置「${profile.label}」缺少 API Key`)
     }
     const mode = resolveReasoningMode(profile.model, profile.reasoning ?? null)
-    return new DeepSeekProvider({ apiKey, baseUrl: profile.baseUrl, model: profile.model, timeoutMs: profile.timeoutMs,
+    return new DeepSeekProvider({ apiKey, name: profile.preset, baseUrl: profile.baseUrl, model: profile.model, timeoutMs: profile.timeoutMs,
         extraBody: reasoningBody(mode), ...(fetchImpl ? { fetchImpl } : {}) })
 }
 

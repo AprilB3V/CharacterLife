@@ -1,5 +1,8 @@
 /**
- * DeepSeek Provider —— 真实模型接入。
+ * OpenAI-compatible provider (historically named DeepSeekProvider) —— 真实模型接入。
+ *
+ * Works with any `/chat/completions` endpoint: DeepSeek, OpenAI, OpenRouter, Volcengine Ark,
+ * and local servers such as Ollama or LM Studio. Local endpoints may omit the API key.
  *
  * 只依赖 Node 内置 fetch，不引入 SDK：
  * - 路由：`${baseUrl}/chat/completions`，默认 https://api.deepseek.com
@@ -15,7 +18,9 @@ import { parseReasoningMode, resolveReasoningMode } from './reasoning.ts'
 import type { ReasoningMode } from './reasoning.ts'
 
 export interface DeepSeekProviderOptions {
-  apiKey: string
+  /** Required unless baseUrl points at a local host (localhost, 127.0.0.1, ::1, *.localhost). */
+  apiKey?: string
+  name?: string
   baseUrl?: string
   model?: string
   timeoutMs?: number
@@ -47,13 +52,12 @@ export class DeepSeekProvider implements LLMProvider {
   #extraBody: Record<string, unknown>
 
   constructor(opts: DeepSeekProviderOptions) {
-    if (!opts.apiKey || opts.apiKey.trim().length === 0) {
-      throw new ProviderError('缺少模型 API Key')
-    }
-    this.#apiKey = opts.apiKey
     this.#baseUrl = (opts.baseUrl ?? 'https://api.deepseek.com').replace(/\/+$/, '')
-    const host = new URL(this.#baseUrl).hostname
-    this.name = host === 'generativelanguage.googleapis.com' ? 'gemini' : host === 'api.deepseek.com' ? 'deepseek' : 'openai-compatible'
+    this.name = opts.name ?? providerNameFor(this.#baseUrl)
+    this.#apiKey = opts.apiKey?.trim() ?? ''
+    if (!this.#apiKey && !isLocalBaseUrl(this.#baseUrl)) {
+      throw new ProviderError('缺少模型 API Key（设置 CHARACTERLIFE_MODEL_API_KEY）；只有本地服务可以不填')
+    }
     this.model = opts.model ?? 'deepseek-chat'
     this.#timeoutMs = opts.timeoutMs ?? 60_000
     this.#fetch = opts.fetchImpl ?? fetch
@@ -100,7 +104,7 @@ export class DeepSeekProvider implements LLMProvider {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.#apiKey}`,
+          ...(this.#apiKey ? { Authorization: `Bearer ${this.#apiKey}` } : {}),
         },
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -124,7 +128,7 @@ export class DeepSeekProvider implements LLMProvider {
     }
 
     let parsed: {
-      choices?: Array<{ message?: { content?: string; reasoning_content?: string }; finish_reason?: string }>
+      choices?: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string }; finish_reason?: string }>
       usage?: { prompt_tokens?: number; completion_tokens?: number }
       model?: string
     }
@@ -136,6 +140,9 @@ export class DeepSeekProvider implements LLMProvider {
 
     const choice = parsed.choices?.[0]
     const text = choice?.message?.content
+    // DeepSeek returns reasoning_content; Ollama returns reasoning.
+    const rawReasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning
+    const messageReasoning = typeof rawReasoning === 'string' ? rawReasoning : ''
     if (typeof text !== 'string') {
       throw new ProviderError('模型服务响应缺少 choices[0].message.content', response.status)
     }
@@ -153,9 +160,8 @@ export class DeepSeekProvider implements LLMProvider {
         : null,
       latencyMs: Date.now() - started,
       finishReason: choice?.finish_reason ?? null,
-      reasoningChars: typeof choice?.message?.reasoning_content === 'string' ? choice.message.reasoning_content.length : 0,
-      ...(typeof choice?.message?.reasoning_content === 'string' && choice.message.reasoning_content
-        ? { reasoningText: choice.message.reasoning_content.slice(0, REASONING_TEXT_CAP) } : {}),
+      reasoningChars: messageReasoning.length,
+      ...(messageReasoning ? { reasoningText: messageReasoning.slice(0, REASONING_TEXT_CAP) } : {}),
     }
     } finally { clearTimeout(timer) }
   }
@@ -185,7 +191,8 @@ export class DeepSeekProvider implements LLMProvider {
             text += content
             request.onTextDelta?.(content)
         }
-        const reasoning = choice?.delta?.reasoning_content
+        // DeepSeek streams reasoning_content; Ollama streams reasoning.
+        const reasoning = choice?.delta?.reasoning_content ?? choice?.delta?.reasoning
         if (typeof reasoning === 'string' && reasoning) {
             reasoningChars += reasoning.length
             if (reasoningText.length < REASONING_TEXT_CAP) reasoningText += reasoning.slice(0, REASONING_TEXT_CAP - reasoningText.length)
@@ -209,9 +216,42 @@ export class DeepSeekProvider implements LLMProvider {
   }
 }
 
+/** True for endpoints on this machine, which may run without an API key (Ollama, LM Studio). */
+export function isLocalBaseUrl(baseUrl: string | undefined | null): boolean {
+  if (!baseUrl) return false
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase()
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host.endsWith('.localhost')
+  } catch {
+    return false
+  }
+}
+
+/** CHARACTERLIFE_MODEL_* wins; the older DEEPSEEK_* names keep working. */
+function readModelEnv(env: NodeJS.ProcessEnv): { apiKey: string; baseUrl: string; model: string } {
+  const pick = (name: string) => (env[`CHARACTERLIFE_MODEL_${name}`]?.trim() || env[`DEEPSEEK_${name}`]?.trim() || '')
+  // CHARACTERLIFE_MODEL_NAME is what Jingjing-Setup writes; same meaning as _MODEL.
+  const model = env.CHARACTERLIFE_MODEL_MODEL?.trim() || env.CHARACTERLIFE_MODEL_NAME?.trim() || env.DEEPSEEK_MODEL?.trim() || ''
+  // A new endpoint never inherits the old DeepSeek key: that would send it to another vendor.
+  const ownBaseUrl = env.CHARACTERLIFE_MODEL_BASE_URL?.trim()
+  const apiKey = ownBaseUrl ? (env.CHARACTERLIFE_MODEL_API_KEY?.trim() ?? '') : pick('API_KEY')
+  return { apiKey, baseUrl: pick('BASE_URL'), model }
+}
+
+/** Display name from the endpoint host, used when the caller gives none. */
+function providerNameFor(baseUrl: string): string {
+  try {
+    const host = new URL(baseUrl).hostname
+    return host === 'generativelanguage.googleapis.com' ? 'gemini' : host === 'api.deepseek.com' ? 'deepseek' : 'openai-compatible'
+  } catch {
+    return 'openai-compatible'
+  }
+}
+
+/** A real model is configured: an API key, or a local base URL that needs none. */
 export function hasDeepSeekCredentials(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.CHARACTERLIFE_MODEL_BASE_URL) return Boolean(env.CHARACTERLIFE_MODEL_API_KEY?.trim())
-  return typeof env.DEEPSEEK_API_KEY === 'string' && env.DEEPSEEK_API_KEY.trim().length > 0
+  const { apiKey, baseUrl } = readModelEnv(env)
+  return apiKey.length > 0 || isLocalBaseUrl(baseUrl)
 }
 
 export function deepSeekConfigFromEnv(env: NodeJS.ProcessEnv = process.env): {
@@ -222,17 +262,19 @@ export function deepSeekConfigFromEnv(env: NodeJS.ProcessEnv = process.env): {
   reasoning: ReasoningMode
 } | null {
   if (!hasDeepSeekCredentials(env)) return null
-  if (env.CHARACTERLIFE_MODEL_BASE_URL) {
-    const model = env.CHARACTERLIFE_MODEL_NAME?.trim()
-    if (!model) throw new ProviderError('缺少 CHARACTERLIFE_MODEL_NAME')
-    return { model, apiKey: env.CHARACTERLIFE_MODEL_API_KEY!.trim(), baseUrl: env.CHARACTERLIFE_MODEL_BASE_URL.trim(),
-      reasoning: resolveReasoningMode(model, parseReasoningMode(env.CHARACTERLIFE_REASONING)) }
-  }
-  const model = env.DEEPSEEK_MODEL?.trim() || 'deepseek-chat'
+  const raw = readModelEnv(env)
+  const model = raw.model || 'deepseek-chat'
   return {
-    apiKey: env.DEEPSEEK_API_KEY!.trim(),
-    baseUrl: env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com',
+    apiKey: raw.apiKey,
+    baseUrl: raw.baseUrl || 'https://api.deepseek.com',
     model,
     reasoning: resolveReasoningMode(model, parseReasoningMode(env.CHARACTERLIFE_REASONING)),
   }
+}
+
+/** Neutral names for the same provider; the DeepSeek-prefixed names stay for compatibility. */
+export {
+  DeepSeekProvider as OpenAICompatibleProvider,
+  hasDeepSeekCredentials as hasModelConfig,
+  deepSeekConfigFromEnv as modelConfigFromEnv,
 }
