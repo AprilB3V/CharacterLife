@@ -8,6 +8,7 @@
  *   Static assets are public; they hold no data.
  * - Mutations run under the per-instance lock and save a snapshot afterwards.
  */
+import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { createHash, timingSafeEqual } from 'node:crypto'
@@ -171,6 +172,18 @@ export function createConsoleServer(opts: ConsoleServerOptions): ConsoleServerHa
         const method = req.method ?? 'GET'
         if (parts[0] !== 'api') throw new ConsoleError(404, 'NOT_FOUND', '未知路径')
         if (!authorized(req)) throw new ConsoleError(401, 'UNAUTHORIZED', '需要后台令牌')
+        if (url.pathname === '/api/jingjing-setup') {
+            const enabled = process.platform === 'win32' && process.env.CHARACTERLIFE_JINGJING_SETUP === '1'
+            if (method === 'GET') return send(res, 200, { enabled })
+            if (enabled && method === 'POST') {
+                await readBody(req)
+                const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                    join(import.meta.dirname, '../../scripts/jingjing-api.ps1')], { detached: true, windowsHide: true, stdio: 'ignore' })
+                await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
+                child.unref()
+                return send(res, 200, { ok: true })
+            }
+        }
         if (method === 'GET' && parts.length === 2 && parts[1] === 'config') return send(res, 200, runtime.describe())
         if (parts[1] === 'model') {
             if (method === 'GET' && parts.length === 2) return send(res, 200, models.describe())

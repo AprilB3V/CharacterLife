@@ -47,3 +47,15 @@ test('chooseProvider names the reasoning mode it picked', () => {
         }
     }
 })
+
+test('Gemini configuration keeps endpoint and credentials together', () => {
+    const env = {
+        CHARACTERLIFE_MODEL_BASE_URL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        CHARACTERLIFE_MODEL_NAME: 'gemini-flash-latest',
+        DEEPSEEK_API_KEY: 'old-key',
+    }
+    assert.equal(deepSeekConfigFromEnv(env), null)
+    const config = deepSeekConfigFromEnv({ ...env, CHARACTERLIFE_MODEL_API_KEY: 'gemini-test' })
+    assert.deepEqual(config, { apiKey: 'gemini-test', baseUrl: env.CHARACTERLIFE_MODEL_BASE_URL,
+        model: env.CHARACTERLIFE_MODEL_NAME, reasoning: 'default' })
+})

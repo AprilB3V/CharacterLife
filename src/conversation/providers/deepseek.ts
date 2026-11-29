@@ -38,7 +38,7 @@ export class ProviderError extends Error {
 const REASONING_TEXT_CAP = 20_000
 
 export class DeepSeekProvider implements LLMProvider {
-  readonly name = 'deepseek'
+  readonly name: string
   readonly model: string
   #apiKey: string
   #baseUrl: string
@@ -48,10 +48,12 @@ export class DeepSeekProvider implements LLMProvider {
 
   constructor(opts: DeepSeekProviderOptions) {
     if (!opts.apiKey || opts.apiKey.trim().length === 0) {
-      throw new ProviderError('缺少 DeepSeek API Key（请设置环境变量 DEEPSEEK_API_KEY）')
+      throw new ProviderError('缺少模型 API Key')
     }
     this.#apiKey = opts.apiKey
     this.#baseUrl = (opts.baseUrl ?? 'https://api.deepseek.com').replace(/\/+$/, '')
+    const host = new URL(this.#baseUrl).hostname
+    this.name = host === 'generativelanguage.googleapis.com' ? 'gemini' : host === 'api.deepseek.com' ? 'deepseek' : 'openai-compatible'
     this.model = opts.model ?? 'deepseek-chat'
     this.#timeoutMs = opts.timeoutMs ?? 60_000
     this.#fetch = opts.fetchImpl ?? fetch
@@ -116,7 +118,7 @@ export class DeepSeekProvider implements LLMProvider {
     if (!response.ok) {
       // 注意：错误体里可能包含请求回显，这里只保留前 400 字符，且不记录 Key。
       throw new ProviderError(
-        `DeepSeek 返回 HTTP ${response.status}: ${raw.slice(0, 400)}`,
+        `模型服务返回 HTTP ${response.status}: ${raw.slice(0, 400)}`,
         response.status,
       )
     }
@@ -129,13 +131,13 @@ export class DeepSeekProvider implements LLMProvider {
     try {
       parsed = JSON.parse(raw) as typeof parsed
     } catch (err) {
-      throw new ProviderError('DeepSeek 响应不是合法 JSON', response.status, { cause: err })
+      throw new ProviderError('模型服务响应不是合法 JSON', response.status, { cause: err })
     }
 
     const choice = parsed.choices?.[0]
     const text = choice?.message?.content
     if (typeof text !== 'string') {
-      throw new ProviderError('DeepSeek 响应缺少 choices[0].message.content', response.status)
+      throw new ProviderError('模型服务响应缺少 choices[0].message.content', response.status)
     }
 
     request.onTextDelta?.(text)
@@ -208,6 +210,7 @@ export class DeepSeekProvider implements LLMProvider {
 }
 
 export function hasDeepSeekCredentials(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CHARACTERLIFE_MODEL_BASE_URL) return Boolean(env.CHARACTERLIFE_MODEL_API_KEY?.trim())
   return typeof env.DEEPSEEK_API_KEY === 'string' && env.DEEPSEEK_API_KEY.trim().length > 0
 }
 
@@ -219,6 +222,12 @@ export function deepSeekConfigFromEnv(env: NodeJS.ProcessEnv = process.env): {
   reasoning: ReasoningMode
 } | null {
   if (!hasDeepSeekCredentials(env)) return null
+  if (env.CHARACTERLIFE_MODEL_BASE_URL) {
+    const model = env.CHARACTERLIFE_MODEL_NAME?.trim()
+    if (!model) throw new ProviderError('缺少 CHARACTERLIFE_MODEL_NAME')
+    return { model, apiKey: env.CHARACTERLIFE_MODEL_API_KEY!.trim(), baseUrl: env.CHARACTERLIFE_MODEL_BASE_URL.trim(),
+      reasoning: resolveReasoningMode(model, parseReasoningMode(env.CHARACTERLIFE_REASONING)) }
+  }
   const model = env.DEEPSEEK_MODEL?.trim() || 'deepseek-chat'
   return {
     apiKey: env.DEEPSEEK_API_KEY!.trim(),

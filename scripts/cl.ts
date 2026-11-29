@@ -107,7 +107,21 @@ function resolveEnv(p: Profile): Record<string, string> {
     env.ONEBOT_SECRET = client.accessToken
     if (!env.ONEBOT_API_BASE && server.port) env.ONEBOT_API_BASE = `http://127.0.0.1:${server.port}`
   }
-  if (p.ctl.CTL_API_KEY_FROM) {
+  const managedApi = join(PROFILE_DIR, 'jingjing-api.protected')
+  if (p.name === 'jingjing' && process.platform === 'win32') {
+    env.CHARACTERLIFE_JINGJING_SETUP = '1'
+  }
+  if (p.name === 'jingjing' && process.platform === 'win32' && existsSync(managedApi)) {
+    const output = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
+      '-File', join(ROOT, 'scripts', 'jingjing-api.ps1'), '-ReadSettings'], { encoding: 'utf8', windowsHide: true })
+    const settings = JSON.parse(output)
+    env.CHARACTERLIFE_MODEL_API_KEY = settings.key
+    env.CHARACTERLIFE_MODEL_BASE_URL = settings.url
+    env.CHARACTERLIFE_MODEL_NAME = settings.model
+  } else if (env.CHARACTERLIFE_MODEL_BASE_URL) {
+    env.CHARACTERLIFE_MODEL_API_KEY ||= process.env.CHARACTERLIFE_MODEL_API_KEY ?? ''
+    if (!env.CHARACTERLIFE_MODEL_API_KEY || !env.CHARACTERLIFE_MODEL_NAME) fail('请配置模型名称和 CHARACTERLIFE_MODEL_API_KEY')
+  } else if (p.ctl.CTL_API_KEY_FROM) {
     const key = process.env[p.ctl.CTL_API_KEY_FROM]
     if (!key) fail(`环境变量 ${p.ctl.CTL_API_KEY_FROM} 没有设置（模型 Key 从这里取）`)
     env.DEEPSEEK_API_KEY = key
