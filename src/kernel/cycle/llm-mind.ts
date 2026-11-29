@@ -19,6 +19,7 @@ import type { Mind, MindDecision, MindInput } from './mind.ts'
 import type { AgendaLine, AgendaOp } from '../semantics/agenda.ts'
 import { AGENDA_MAX_OPS } from '../semantics/agenda.ts'
 import { actionKey } from './mind.ts'
+import { renderSelfEntries } from '../semantics/self-evolution.ts'
 import { ReplayMismatchError, fingerprintRequest } from './replay.ts'
 
 export interface LlmMindOptions {
@@ -80,6 +81,10 @@ export function buildSystemPrompt(input: MindInput): string {
     '',
     '【输出协议】',
     ...OUTPUT_PROTOCOL,
+    ...(input.selfOpportunity ? [
+        '可选字段 selfProposal 用于反思本次经历。可以填 null。若提议，只引用资料中同一活动的全部回执编号。',
+        '格式为 {"layer":"interest 或 selfBelief","key":"活动键","direction":1,"evidenceRefs":["事件编号"],"reason":"简短理由"}。方向用 1 或 -1。',
+    ] : []),
     ...(input.agenda ? AGENDA_PROTOCOL : []),
   ].join('\n')
 }
@@ -95,6 +100,12 @@ const WAKE_TEXT: Record<string, string> = {
 export function buildDataBlock(input: MindInput): string {
   const lines: string[] = []
   lines.push(`【现在】${input.clock}`)
+  if (input.learnedSelf?.length) lines.push(renderSelfEntries(input.learnedSelf))
+  if (input.selfOpportunity) {
+      const o = input.selfOpportunity
+      lines.push(`【反思｜${o.trigger === 'periodic' ? '周期整理' : '重复自主行为'}】活动键 ${o.key}，兴趣「${o.interest}」，自我认知「${o.selfBelief}」。`,
+          ...o.evidence.map(e => `- [${e.eventId}] ${e.result === 'succeeded' ? '成功' : '失败'}`))
+  }
   lines.push(
     `【醒来的原因】${input.wakeReasons.map((r) => `${WAKE_TEXT[r.kind] ?? r.kind}（${r.detail}）`).join('；')}`,
   )
@@ -171,7 +182,7 @@ function stripFences(text: string): string {
   return m ? m[1]! : t
 }
 
-export function parseMindOutput(text: string): { action: MindDecision['action']; thought: string; error: string | null } {
+export function parseMindOutput(text: string, reflect = false): Pick<MindDecision, 'action' | 'thought' | 'error' | 'selfProposal'> {
   let raw: unknown
   try {
     raw = JSON.parse(stripFences(text))
@@ -182,9 +193,10 @@ export function parseMindOutput(text: string): { action: MindDecision['action'];
     return { action: null, thought: '', error: 'not_an_object' }
   }
   const obj = raw as Record<string, unknown>
+  const reflection = reflect ? { selfProposal: obj.selfProposal ?? null } : {}
   const thought = typeof obj.thought === 'string' ? obj.thought.slice(0, 120) : ''
   const a = obj.action
-  if (a === null || a === undefined) return { action: null, thought, error: null }
+  if (a === null || a === undefined) return { ...reflection, action: null, thought, error: null }
   if (typeof a !== 'object' || Array.isArray(a)) return { action: null, thought, error: 'action_not_object' }
   const act = a as Record<string, unknown>
   if (typeof act.verb !== 'string' || act.verb.trim().length === 0) {
@@ -192,6 +204,7 @@ export function parseMindOutput(text: string): { action: MindDecision['action'];
   }
   const target = typeof act.target === 'string' && act.target.trim().length > 0 ? act.target.trim() : null
   return {
+    ...reflection,
     action: {
       verb: act.verb.trim(),
       target,
@@ -256,17 +269,15 @@ export class LlmMind implements Mind {
         meta: { scene: 'autonomy', atSim: input.nowSim },
       }
       const response = await this.#provider.complete(request)
-      const parsed = parseMindOutput(response.text)
+      const parsed = parseMindOutput(response.text, !!input.selfOpportunity)
       const agendaOps = input.agenda ? parseAgendaOps(response.text) : []
       return {
+        ...parsed,
         ...(agendaOps.length > 0 ? { agendaOps } : {}),
-        action: parsed.action,
-        thought: parsed.thought,
         rationale: parsed.action ? [parsed.action.reason] : [],
         provider: `${response.provider}/${response.model}`,
         usage: response.usage,
         latencyMs: response.latencyMs,
-        error: parsed.error,
         raw: { text: response.text, model: response.model, requestFingerprint: fingerprintRequest(request) },
       }
     } catch (err) {

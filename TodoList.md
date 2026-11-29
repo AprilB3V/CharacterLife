@@ -23,6 +23,7 @@
 
 | ID | 优先级 | 状态 | 工作项 | 最小验收 / 交付 |
 |---|---|---|---|---|
+| CL-017 | P1 | 待验收 | Self 演化检定 V0.1。Codex，`feat/self-evolution-v01`，2026-11-29。 | 已验证自主写入、下一次行为选择、SQLite 恢复与 Ledger 重放。运行方式见 [KERNEL §2.1](docs/KERNEL.md#21-self-演化检定-v01)。 |
 | **CL-001** | **P0** | **待办** | **建立记忆过度生成 / 主客体与角色归属错位测试集**。动机来自 MaiBot 使用中的真实观察，不能据此推断已查明其根因。 | 20–30 个脱敏场景；每例记录说话者、被提及对象、引用来源、真实/推测/虚构标签、是否值得长期保留和预期结果；提供一键回归入口及指标定义。**先评测，后改架构。** |
 | **CL-002** | **P0** | **待办** | 对照 CL 现有记忆写入/检索与角色身份隔离；分析误写、重复、主体反转及跨会话污染。 | 使用 CL-001 的相同数据和固定评测协议，报告记忆写入精确率、人物归属正确率、跨会话一致性及典型失败记录；明确模型、上下文预算与调用成本。 |
 | CL-003 | P1 | 待决策 | 基于 CL-001/002 的失败证据试做 **Observation → 候选记忆 → 受控持久化**，必要时增加实体归属/来源字段。 | 仅处理已复现的错误；不得让对话或插件绕过 Policy 改写 Self/Relationship；现有快照、重放和旧数据兼容测试通过。未证明收益前不重构六语义内核。 |
@@ -71,3 +72,5 @@
 - **2026-11-02 · 扩展拆分 / Claude**：鲸鲸视频搭档与第一季剧本（`examples/video-cohost/`、`season/`、相关测试与文档）已移至独立仓库 `AprilB3V/CharacterLife-VideoCohost`，以 submodule 固定本分支 `f4a39a8`。本分支移除这些副本，仅保留核心改动与 `examples/characters/jingjing.ts` 角色模板。`npm test` 389/389，typecheck 通过。核心控制台（`src/console/`）的测试原位于扩展仓库中，本仓库暂无该测试，需补充。
 
 - **2026-11-02 · CL-013 架构整理 / Claude**：依据《CL 与 VideoCohost 架构评审》完成前三步的代码部分。CL：删除 `examples/characters/jingjing.ts`（`relaxed-memory` 测试改用默认模板）；`Commitment.criterion` 改为 `{ kind, params }`，`MotivationSlot` 载入/写入时把旧扁平字段折叠进 `params`；新增 `src/runtime/index.ts`、`src/api/index.ts`、`src/console/index.ts` 与 `exports`；新增 `tests/public-api.test.ts`。`npm test` 391/391，typecheck 通过。VideoCohost：所有 import 改为公开入口，鲸鲸模板以扩展内副本为准，新增 `criterion.ts` 声明当铺判定参数，加 `file:vendor/characterlife` 依赖、tsconfig 与 typecheck；`npm test` 15/15，typecheck 通过。文档：KERNEL §5、ARCHITECTURE §11、DECISIONS §19、新增 `docs/EVENT_STREAM_PROTOCOL.md` 草案。随后提交 `508b640`，快进合入 main，打标签 `v0.7.0` 并推送；VideoCohost 改钉 `v0.7.0` 后复跑 `npm test` 15/15、typecheck 通过（扩展提交 `d480492`）。
+
+- **2026-11-29 · CL-017 / Codex** 在自主循环接入 Self 反思、掷骰与 Ledger 投影。48 模拟小时内沈知微形成修旧书兴趣和修书能力认知，10 次检定重算一致，完整链核对通过。同处境对照中，读取已学兴趣后从休息改选修书。新增 8 项测试覆盖真实世界回执、脚本模型提议、拒绝与失败、掉盘重试、SQLite 重启和下一轮聊天。独立审查发现的 SQLite 键序、断链和擦除权威后的证据失效问题已修正。全量 `npm test` 626/626，`npm run typecheck` 通过。校准与真实模型自然反思频率留待实验。见 DECISIONS §23。

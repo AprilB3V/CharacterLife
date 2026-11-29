@@ -25,6 +25,7 @@ import type {
   TrustLevel,
 } from '../types.ts'
 import { detectInjectionMarkers } from '../util/text.ts'
+import type { SelfProposal } from '../semantics/self-check.ts'
 
 /** 谁在请求变更。 */
 export interface Actor {
@@ -52,6 +53,7 @@ export const RUNTIME_ACTOR: Actor = {
   id: 'runtime',
   label: '运行时（确定性事件与决策）',
   capabilities: capSet(
+    'self:reflect',
     'state:read',
     'state:write:dynamic',
     'state:write:relationship',
@@ -176,6 +178,21 @@ export interface MemoryWriteVerdict {
 }
 
 export class PolicyEngine {
+    /** Only runtime reflection may request a check on this verified batch of facts. */
+    evaluateSelfReflection(actor: Actor, raw: unknown, key: string, refs: readonly string[]) {
+        if (!actor.capabilities.has('self:reflect')) return 'CAPABILITY_MISSING' as const
+        if (raw === null) return 'NOOP' as const
+        if (!raw || typeof raw !== 'object') return 'INVALID_PROPOSAL' as const
+        const p = raw as Partial<SelfProposal>
+        if (p.layer !== 'interest' && p.layer !== 'selfBelief') return 'PROTECTED_LAYER' as const
+        if (p.key !== key || (p.direction !== 1 && p.direction !== -1) ||
+            typeof p.reason !== 'string' || !p.reason.trim() || p.reason.length > 240) return 'INVALID_PROPOSAL' as const
+        if (!Array.isArray(p.evidenceRefs) || p.evidenceRefs.length !== refs.length ||
+            p.evidenceRefs.some(ref => typeof ref !== 'string') ||
+            [...p.evidenceRefs].sort().some((ref, i) => ref !== refs[i])) return 'INVALID_EVIDENCE' as const
+        return 'ALLOWED' as const
+    }
+
   /** 评估一次状态提议。返回 deny 时调用方必须丢弃该提议并落审计。 */
   evaluate(proposal: StateProposal, ctx: PolicyContext): PolicyDecision {
     const reasons: string[] = []

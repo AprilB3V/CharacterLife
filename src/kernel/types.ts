@@ -241,6 +241,7 @@ export interface CharacterDynamicState {
  * ========================================================================== */
 
 export type Capability =
+  | 'self:reflect'
   | 'state:read'
   | 'state:write:dynamic'
   | 'state:write:relationship'
