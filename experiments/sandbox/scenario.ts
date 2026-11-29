@@ -92,6 +92,7 @@ export function wakerFor(condition: Condition): WakerConfig {
 }
 
 export interface SandboxOptions {
+  selfEvolution?: boolean
   seed: number
   condition: Condition
   /** 默认 RuleMind；传入 LlmMind 即为真实模型 */
@@ -191,6 +192,11 @@ export function createSandbox(opts: SandboxOptions): Sandbox {
 
   const mind = opts.mind ?? new RuleMind(SHEN_RULE_MIND)
   const runner = new AutonomyRunner({
+    ...(opts.selfEvolution ? { selfTopics: [
+        { key: 'repair(old_book)', interest: '修旧书', selfBelief: '我能耐心修补旧书', seedAnchors: ['古籍修复'] },
+        { key: 'browse(stall)', interest: '逛旧货摊', selfBelief: '我擅长在摊上找旧物', seedAnchors: ['收集老招牌照片'] },
+        { key: 'talk_to(npc_zhou)', interest: '找周老师闲聊', selfBelief: '我能主动和周老师攀谈' },
+    ] } : {}),
     agent,
     world,
     worldId: SANDBOX_WORLD_ID,

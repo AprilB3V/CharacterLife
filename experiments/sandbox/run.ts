@@ -28,6 +28,7 @@ import { createSandbox, runSandbox } from './scenario.ts'
 import { summarize } from './summary.ts'
 
 interface Args {
+  selfEvolution?: boolean
   mind: 'rule' | 'deepseek' | 'replay'
   condition: Condition
   seed: number
@@ -76,6 +77,9 @@ function parseArgs(argv: string[]): Args {
         break
       case '--quiet':
         args.quiet = true
+        break
+      case '--self-evolution':
+        args.selfEvolution = true
         break
       default:
         throw new Error(`未知参数 ${a}`)
@@ -145,11 +149,12 @@ async function main(): Promise<void> {
   }
 
   const runName = `${args.mind}-${args.condition}-s${args.seed}${args.intervene ? `-iv_${args.intervene.drive}` : ''}`
-  const outDir = args.out ?? join(process.cwd(), 'experiments', 'sandbox', '.data', runName)
+  const outDir = args.out ?? join(process.cwd(), 'experiments', 'sandbox', '.data', runName + (args.selfEvolution ? '-self' : ''))
   mkdirSync(outDir, { recursive: true })
 
   const records: AutonomyLogRecord[] = []
   const sb = createSandbox({
+    selfEvolution: args.selfEvolution,
     seed: args.seed,
     condition: args.condition,
     mind,
@@ -195,6 +200,13 @@ async function main(): Promise<void> {
   }
   if (integrity) {
     const report = integrity.verify()
+    if (args.selfEvolution) {
+        const evolution = sb.agent.self.evolution!
+        const replay = evolution.verifyReplay()
+        console.log('Self', JSON.stringify(evolution.entries()))
+        console.log(`Self 重放核对：${replay.checks} 次检定，${replay.ok ? '通过' : '失败'}`)
+        if (!replay.ok) throw new Error(`Self 重放在记录 #${replay.brokenAt} 处不一致`)
+    }
     const kinds = new Map<string, number>()
     for (const r of integrity.ledger.records()) {
       const k = r.kind.startsWith('audit.') ? 'audit.*' : r.kind

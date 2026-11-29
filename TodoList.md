@@ -23,6 +23,7 @@
 
 | ID | 优先级 | 状态 | 工作项 | 最小验收 / 交付 |
 |---|---|---|---|---|
+| CL-017 | P1 | 待验收 | Self 演化检定 V0.1。Codex，`feat/self-evolution-v01`，2026-11-29。 | 已验证自主写入、下一次行为选择、SQLite 恢复与 Ledger 重放。运行方式见 [KERNEL §2.1](docs/KERNEL.md#21-self-演化检定-v01)。 |
 | **CL-001** | **P0** | **待办** | **建立记忆过度生成 / 主客体与角色归属错位测试集**。动机来自 MaiBot 使用中的真实观察，不能据此推断已查明其根因。 | 20–30 个脱敏场景；每例记录说话者、被提及对象、引用来源、真实/推测/虚构标签、是否值得长期保留和预期结果；提供一键回归入口及指标定义。**先评测，后改架构。** |
 | **CL-002** | **P0** | **待办** | 对照 CL 现有记忆写入/检索与角色身份隔离；分析误写、重复、主体反转及跨会话污染。 | 使用 CL-001 的相同数据和固定评测协议，报告记忆写入精确率、人物归属正确率、跨会话一致性及典型失败记录；明确模型、上下文预算与调用成本。 |
 | CL-003 | P1 | 待决策 | 基于 CL-001/002 的失败证据试做 **Observation → 候选记忆 → 受控持久化**，必要时增加实体归属/来源字段。 | 仅处理已复现的错误；不得让对话或插件绕过 Policy 改写 Self/Relationship；现有快照、重放和旧数据兼容测试通过。未证明收益前不重构六语义内核。 |
@@ -88,3 +89,5 @@
 - **2026-11-24 · 用户自建角色 / Claude**：`npm run studio` 角色工作室（`src/studio/`，本机网页，一次性链接 + cookie，校验 Host/Origin）：导入酒馆角色卡（`src/character/st-card.ts`，PNG/JSON，V1–V3）、一句话让模型起草（`src/character/pack-draft.ts`）、表单编辑并实时校验，保存到 `characters/<id>/`（`src/character/pack-library.ts`，人设变了才升版本）。`st:server` 改为运行 `characters/` 里的所有角色，每个角色一个数据库，`src/api/character-router.ts` 按 `model` 分发；三个入口启动时自动把旧版本对话迁移到新版本（`CHARACTERLIFE_AUTO_MIGRATE=false` 可关）。`.gitignore` 忽略用户角色。DECISIONS 追加 §22。新增 `tests/character-library.test.ts`、`character-card.test.ts`、`character-studio.test.ts` 共 10 项，`npm test` 617/617，typecheck 通过。实测：浏览器里用本地 qwen3:8b 一句话起草「林雾」并保存、改人设升到 v3；导入 PNG 卡保存后立绘与 `knowledge/card.md` 落盘；`st:server` 下拉列出 3 个角色，和新角色聊天后改人设重启，日志显示 `inst_001 v2 → v3，记忆保留` 且继续可聊（Mock 模型）。未做：热加载、世界书注入、时间线编辑、Telegram/OneBot 多角色、桌宠换角色；合并 main 后已补酒馆中英文文档的多角色说明；Docker 镜像内置 `characters/`（实测列出 3 个角色），自建角色挂载到 `/app/characters`。
 
 - **2026-11-24 · 示例角色鲸鲸 / Claude**：新增 `characters/jingjing`（以视频搭档仓库 QQ 闲聊版 v3 为底稿，去掉当铺、店主和游戏边界，主导者已审阅修订）和英文版 `characters/jingjing-en`；未指定角色时默认鲸鲸。发现英文角色会用中文回复（内核输出协议写死「中文回复」），新增 `CharacterProfile.replyLanguage`：非中文角色包自动填入，系统提示词按它要求回复语言；中文包哈希不变。DECISIONS §22 加两行。新增 1 项测试，`npm test` 618/618，typecheck 通过。实测（本地 qwen3:8b）：中英文鲸鲸各 5 轮，语言、边界、口吻符合人设。
+
+- **2026-11-29 · CL-017 / Codex** 在自主循环接入 Self 反思、掷骰与 Ledger 投影。48 模拟小时内沈知微形成修旧书兴趣和修书能力认知，10 次检定重算一致，完整链核对通过。同处境对照中，读取已学兴趣后从休息改选修书。新增 8 项测试覆盖真实世界回执、脚本模型提议、拒绝与失败、掉盘重试、SQLite 重启和下一轮聊天。独立审查发现的 SQLite 键序、断链和擦除权威后的证据失效问题已修正。全量 `npm test` 626/626，`npm run typecheck` 通过。校准与真实模型自然反思频率留待实验。见 DECISIONS §23。
