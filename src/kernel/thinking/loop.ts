@@ -98,6 +98,8 @@ export interface DecideContext {
   addressed: boolean
   events: number
   utterances: number
+  /** A fallback draft (thinker failed) stays silent unless she was asked directly. */
+  quietOnFallback?: boolean
 }
 
 /** Apply the decision rules to the thinker's draft. Pure apart from updating willingness. */
@@ -117,6 +119,7 @@ export function decideThought(draft: ThoughtDraft, ctx: DecideContext): ThoughtR
   if (draft.fallback) {
     // Without speech there is nothing to reply to "as before".
     if (!heardSpeech) return result(v.silent, 'thinker unavailable and nobody spoke: stay silent')
+    if (ctx.quietOnFallback && !ctx.addressed) return result(v.silent, 'thinker unavailable and not addressed: stay silent')
     return result(allowed.has(draft.decision) ? draft.decision : replyOr(v.silent), 'thinker unavailable: reply as before')
   }
   // Low confidence only changes a reply she gives anyway into a short question; it never makes her speak.

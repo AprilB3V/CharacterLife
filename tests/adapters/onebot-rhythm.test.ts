@@ -14,7 +14,7 @@ import { OneBotAdapter } from '../../src/adapters/onebot/adapter.ts'
 import type { OneBotApiClient } from '../../src/adapters/onebot/api-client.ts'
 import { encodeReplyTarget } from '../../src/adapters/onebot/events.ts'
 import { createOneBotReportServer } from '../../src/adapters/onebot/report-server.ts'
-import { splitReply } from '../../src/adapters/onebot/split.ts'
+import { clampMaxParts, replyFormatGuidance, splitReply } from '../../src/adapters/onebot/split.ts'
 import { cleanupDirs, freshDir, oneBotPrivateEvent } from './helpers.ts'
 
 after(() => cleanupDirs())
@@ -25,6 +25,27 @@ describe('OneBot · reply splitting', () => {
     assert.deepEqual(splitReply('就这样。。'), ['就这样'])
     assert.deepEqual(splitReply('a\nb\nc\nd\ne', { maxParts: 3 }), ['a', 'b', 'c\nd\ne'])
     assert.deepEqual(splitReply(' \n '), [])
+  })
+
+  it('default cap is 8; the config is clamped to 1..20', () => {
+    const ten = Array.from({ length: 10 }, (_, i) => String(i)).join('\n')
+    assert.equal(splitReply(ten).length, 8)
+    assert.equal(splitReply(ten).at(-1), '7\n8\n9')
+    assert.equal(clampMaxParts(undefined), 8)
+    assert.equal(clampMaxParts(0), 1)
+    assert.equal(clampMaxParts(99), 20)
+    assert.equal(clampMaxParts(Number.NaN), 8)
+  })
+
+  it('a ``` fence keeps its lines in one message and is not sent; full stops inside are kept', () => {
+    assert.deepEqual(splitReply('给你写了一首\n```\n床前明月光。\n\n疑是地上霜。\n```\n喜欢吗'),
+      ['给你写了一首', '床前明月光。\n\n疑是地上霜。', '喜欢吗'])
+    assert.deepEqual(splitReply('```text\na\nb'), ['a\nb'], 'an unclosed fence still stays together')
+    assert.deepEqual(splitReply('```\n\n```\n好'), ['好'], 'an empty fence sends nothing')
+  })
+
+  it('a one-char-per-message request fits under the default cap', () => {
+    assert.deepEqual(splitReply('就\n这\n样\n累\n不\n累'), ['就', '这', '样', '累', '不', '累'])
   })
 
   it('parses wait ranges from the environment', () => {
@@ -65,6 +86,14 @@ describe('OneBot · split sending', () => {
     assert.deepEqual(sent, ['行吧', '你先说是哪本书'])
     assert.equal(pauses.length, 1)
     assert.equal(result.platformMessageId, '101')
+  })
+
+  it('tells the reply model how lines are sent, only when splitting is on', () => {
+    const { client } = fakeClient()
+    assert.deepEqual(new OneBotAdapter({ client }).replyFormatGuidance(), [])
+    const on = new OneBotAdapter({ client, splitReplies: true, maxParts: 5 }).replyFormatGuidance()
+    assert.deepEqual(on, replyFormatGuidance(5))
+    assert.match(on.join('\n'), /最多 5 条/)
   })
 
   it('off by default: one message, text untouched', async () => {
@@ -134,6 +163,38 @@ describe('OneBot · wait window', () => {
       assert.equal(sent.length, before + 1)
     } finally {
       await report.close()
+      runtime.close()
+    }
+  })
+})
+
+describe('OneBot · format guidance reaches the model', () => {
+  it('the split rules are in the reply request as trusted guidance', async () => {
+    const prompts: string[] = []
+    const mock = new MockProvider({ mode: 'in-character' })
+    const provider = {
+      name: mock.name,
+      model: mock.model,
+      async complete(request: LLMRequest): Promise<LLMResponse> {
+        prompts.push(request.system)
+        return mock.complete(request)
+      },
+    }
+    const { client } = fakeClient()
+    const runtime = assembleRuntime({
+      dbPath: join(freshDir(), 'onebot-format.db'),
+      worldId: 'world_onebot_format',
+      provider,
+      clock: new ManualClock(0),
+      onebot: { baseUrl: 'http://127.0.0.1:1', parse: { selfId: 10001 } },
+    })
+    try {
+      const adapter = new OneBotAdapter({ client, parse: { selfId: 10001 }, splitReplies: true, maxParts: 6, sleep: async () => {} })
+      runtime.gateway.registerAdapter(adapter)
+      const message = adapter.parseInbound(oneBotPrivateEvent({ id: 1, userId: 20002, text: '一个字一条地发' }))!
+      await runtime.gateway.handleMessage(adapter, message)
+      assert.ok(prompts.some((p) => p.includes('一轮最多 6 条')), prompts.join('\n---\n').slice(0, 400))
+    } finally {
       runtime.close()
     }
   })

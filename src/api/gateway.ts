@@ -193,6 +193,8 @@ export class MessageGateway {
       silentOnBudgetExceeded?: boolean
       /** False when the text is not the person's own words (e.g. event-only thinking turns). */
       learnStyle?: boolean
+      /** Recent lines of the shared scene (group transcript), injected as data. */
+      sceneData?: string[]
     } = {},
   ): Promise<InboundOutcome> {
     const { platformStore, identityService, runtimeManager, clock } = this.#opts
@@ -306,15 +308,17 @@ export class MessageGateway {
       }
 
       // 4.3 调角色引擎
+      const guidance = [...(options.guidance ?? []), ...(adapter.replyFormatGuidance?.() ?? [])]
       const result = await runtimeManager.send(runtime, {
         onReplyDelta,
         identityKey: thread,
         text: message.text,
         notices: [...extraNotices, ...notices],
-        ...(options.guidance?.length ? { guidance: options.guidance } : {}),
+        ...(guidance.length ? { guidance } : {}),
         ...(options.thoughtData?.length ? { thoughtData: options.thoughtData } : {}),
         ...(options.silentOnBudgetExceeded ? { silentOnBudgetExceeded: true } : {}),
         ...(options.learnStyle === false ? { learnStyle: false } : {}),
+        ...(options.sceneData?.length ? { sceneData: options.sceneData } : {}),
         ...(message.scene === 'group' || message.scene === 'guild' ? { sharedScene: true } : {}),
       })
       runtimeManager.saveSnapshot(runtime)
