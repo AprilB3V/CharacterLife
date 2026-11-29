@@ -202,12 +202,25 @@ export interface ContextInput {
   /** 保留多少轮历史（1 = 一问一答） */
   historyTurns: number
   fuzzyIds?: ReadonlySet<string>
+  /** Optional per-message rendering of history (e.g. envelope form for JSON-mode calls) */
+  renderHistory?: (m: LLMMessage) => LLMMessage
+}
+
+/**
+ * Render a stored assistant reply in the envelope form the model must answer in.
+ * History keeps plain reply text; sending it as-is while requesting JSON mode makes
+ * api.deepseek.com return whitespace from the second turn on (CL-002, diagnose-blank.ts).
+ */
+export function envelopeHistoryMessage(m: LLMMessage): LLMMessage {
+  if (m.role !== 'assistant') return m
+  return { ...m, content: JSON.stringify({ reply: m.content, proposals: [], memoryWrites: [] }) }
 }
 
 /** 组装最终发给 Provider 的消息列表。 */
 export function buildMessages(input: ContextInput): LLMMessage[] {
   const keep = Math.max(0, input.historyTurns * 2)
-  const history = input.history.slice(-keep)
+  const sliced = input.history.slice(-keep)
+  const history = input.renderHistory ? sliced.map(input.renderHistory) : sliced
   return [
     ...history,
     { role: 'user', content: `${renderMemoryData(input.memories, input.nowSim, input.fuzzyIds)}\n\n【用户这条消息】\n${input.userText}` },

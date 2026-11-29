@@ -47,6 +47,7 @@ import { buildExternalObservationData } from '../kernel/world/external-observati
 import {
   CAPABILITY_NOTE,
   buildMessages,
+  envelopeHistoryMessage,
   buildSystemPrompt,
   renderWorldPromptSection,
   parseEnvelope,
@@ -439,6 +440,7 @@ export class ConversationService {
         pinnedMemories: pinned,
         fuzzyIds,
         history: this.#history,
+        renderHistory: envelopeHistoryMessage,
         userText: contextUserText,
         nowSim,
       })
@@ -492,6 +494,7 @@ export class ConversationService {
         memories: recalledMemories,
         fuzzyIds,
         history: this.#history,
+        renderHistory: envelopeHistoryMessage,
         userText: contextUserText,
         nowSim,
         historyTurns: this.#config.historyTurns,
