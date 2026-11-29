@@ -251,6 +251,26 @@ export {
   SillyTavernRequestError,
 } from './adapters/sillytavern/openai.ts'
 export type { OpenAIChatRequest, OpenAIChatMessage, TextExtraction } from './adapters/sillytavern/openai.ts'
+export {
+  parseCharacterCard,
+  parseLorebook,
+  cardToTemplate,
+  createLorebookRetriever,
+  importSillyTavern,
+  readPngTextChunks,
+  expandMacros,
+  CardImportError,
+} from './adapters/sillytavern/card-import.ts'
+export type {
+  StCard,
+  Lorebook,
+  LorebookEntry,
+  CardToTemplateOptions,
+  CardImportResult,
+  LorebookRetrieverOptions,
+  ImportStOptions,
+  ImportStResult,
+} from './adapters/sillytavern/card-import.ts'
 
 /* Identity / 绑定 */
 export { IdentityService, hashCode } from './identity/identity-service.ts'
