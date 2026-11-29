@@ -23,8 +23,8 @@
 
 | ID | 优先级 | 状态 | 工作项 | 最小验收 / 交付 |
 |---|---|---|---|---|
-| **CL-001** | **P0** | **待办** | **建立记忆过度生成 / 主客体与角色归属错位测试集**。动机来自 MaiBot 使用中的真实观察，不能据此推断已查明其根因。 | 20–30 个脱敏场景；每例记录说话者、被提及对象、引用来源、真实/推测/虚构标签、是否值得长期保留和预期结果；提供一键回归入口及指标定义。**先评测，后改架构。** |
-| **CL-002** | **P0** | **待办** | 对照 CL 现有记忆写入/检索与角色身份隔离；分析误写、重复、主体反转及跨会话污染。 | 使用 CL-001 的相同数据和固定评测协议，报告记忆写入精确率、人物归属正确率、跨会话一致性及典型失败记录；明确模型、上下文预算与调用成本。 |
+| **CL-001** | **P0** | **待验收** | **建立记忆过度生成 / 主客体与角色归属错位测试集**。动机来自 MaiBot 使用中的真实观察，不能据此推断已查明其根因。 | 20–30 个脱敏场景；每例记录说话者、被提及对象、引用来源、真实/推测/虚构标签、是否值得长期保留和预期结果；提供一键回归入口及指标定义。**先评测，后改架构。** 执行者：Claude；分支：`exp/cl-001-memory-attribution`；2026-11-25：26 场景（每例种子为 Brief 1–3 的 GitHub/Reddit 原话），`npm run eval:memory`，指标见 `experiments/memory-attribution/README.md`。 |
+| **CL-002** | **P0** | **待验收** | 对照 CL 现有记忆写入/检索与角色身份隔离；分析误写、重复、主体反转及跨会话污染。 | 使用 CL-001 的相同数据和固定评测协议，报告记忆写入精确率、人物归属正确率、跨会话一致性及典型失败记录；明确模型、上下文预算与调用成本。 2026-11-25：报告 `reports/CL-002_MEMORY_ATTRIBUTION.md`（DeepSeek 官方被测、Gemini 评审，含朴素抽取对照组）；发现 DeepSeek 官方 API 多轮 JSON 模式空白回复缺陷，已在同分支修复（JSON 模式对话请求把历史助手消息改写为信封），修复后原样复核 101 次调用 0 空白。 |
 | CL-003 | P1 | 待决策 | 基于 CL-001/002 的失败证据试做 **Observation → 候选记忆 → 受控持久化**，必要时增加实体归属/来源字段。 | 仅处理已复现的错误；不得让对话或插件绕过 Policy 改写 Self/Relationship；现有快照、重放和旧数据兼容测试通过。未证明收益前不重构六语义内核。 |
 | CL-004 | P1 | 待办 | **H5 E1**：用真实 LLM Mind 运行驱力干预 A/B；核实管道之外的行为差异。 | 预注册假设、种子、预算、指标；限定 API 调用上限；保存可重放输入输出与结果报告。不得把 E0 的规则 Mind 结果当作 H5 证明。 |
 | CL-005 | P1 | 待核验 | 多角色关系认识与角色间观察/对话投递：从单一主要对象关系走向按 agentId 区分，供 CL 箱庭和 Free Roam 使用。 | 先查现有代码及 FR 实现是否已覆盖；如确有缺口，先完成两角色互相辨认、传递可见消息、关系隔离的最小例子；禁止无证据地标记为未实现。 |
@@ -71,3 +71,5 @@
 - **2026-11-02 · 扩展拆分 / Claude**：鲸鲸视频搭档与第一季剧本（`examples/video-cohost/`、`season/`、相关测试与文档）已移至独立仓库 `AprilB3V/CharacterLife-VideoCohost`，以 submodule 固定本分支 `f4a39a8`。本分支移除这些副本，仅保留核心改动与 `examples/characters/jingjing.ts` 角色模板。`npm test` 389/389，typecheck 通过。核心控制台（`src/console/`）的测试原位于扩展仓库中，本仓库暂无该测试，需补充。
 
 - **2026-11-02 · CL-013 架构整理 / Claude**：依据《CL 与 VideoCohost 架构评审》完成前三步的代码部分。CL：删除 `examples/characters/jingjing.ts`（`relaxed-memory` 测试改用默认模板）；`Commitment.criterion` 改为 `{ kind, params }`，`MotivationSlot` 载入/写入时把旧扁平字段折叠进 `params`；新增 `src/runtime/index.ts`、`src/api/index.ts`、`src/console/index.ts` 与 `exports`；新增 `tests/public-api.test.ts`。`npm test` 391/391，typecheck 通过。VideoCohost：所有 import 改为公开入口，鲸鲸模板以扩展内副本为准，新增 `criterion.ts` 声明当铺判定参数，加 `file:vendor/characterlife` 依赖、tsconfig 与 typecheck；`npm test` 15/15，typecheck 通过。文档：KERNEL §5、ARCHITECTURE §11、DECISIONS §19、新增 `docs/EVENT_STREAM_PROTOCOL.md` 草案。随后提交 `508b640`，快进合入 main，打标签 `v0.7.0` 并推送；VideoCohost 改钉 `v0.7.0` 后复跑 `npm test` 15/15、typecheck 通过（扩展提交 `d480492`）。
+
+- **2026-11-25 · CL-001 / CL-002 / Claude**：新增 `experiments/memory-attribution/`（数据集 26 场景、评分、朴素对照组、`--rejudge` / `--rescore`）与 `tests/memory-attribution-eval.test.ts`。被测 DeepSeek 官方 `deepseek-chat`，评审 Gemini `gemini-3.8-flash`（ARK Coding Plan 订阅已过期）。CL（历史改写为信封）写入精确率 0.571、人物归属 35/35 正确、重启后探测 25/26；朴素对照组 0.329、5 条记错人、18/26。CL 主要失败：剧情/玩笑/夸张被标为 fact；规则层约定检测把“周末可能去爬山”登记为约定。内核缺陷：DeepSeek 官方 API 上，历史为纯文本而请求 JSON 模式时，第二轮起稳定返回空白（原样运行 105/174 次空白），诊断脚本 `diagnose-blank.ts`。已修复：`src/conversation/context.ts` 新增 `envelopeHistoryMessage`，`buildMessages` 与 `ContextManager.plan` 支持 `renderHistory`，`ConversationService` 两条路径均启用；测试 `tests/envelope-history.test.ts`，全量 609/609；DeepSeek 官方原样复核 0 空白、精确率 0.636、探测 25/26。未提交。

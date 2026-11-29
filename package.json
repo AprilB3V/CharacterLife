@@ -37,6 +37,7 @@
     "real:continuity": "node experiments/real-model/continuity.ts",
     "real:baseline": "node experiments/real-model/baseline.ts",
     "world:real": "node experiments/real-model/world-intent.ts",
+    "eval:memory": "node experiments/memory-attribution/run.ts",
     "sandbox": "node experiments/sandbox/run.ts",
     "sandbox:h5": "node experiments/sandbox/h5.ts",
     "sandbox:live": "node experiments/sandbox/live-server.ts",
