@@ -119,6 +119,8 @@ export interface PlatformAdapter {
   parseInbound(raw: unknown): NormalizedMessage | null
   /** 发送一条消息；失败必须返回结构化错误，不能抛到引擎里 */
   send(message: OutboundMessage): Promise<MessageDeliveryResult>
+  /** Fixed rules on how a reply is delivered (e.g. one message per line), for the reply model; no user text. */
+  replyFormatGuidance?(): string[]
 }
 
 export class InboundParseError extends Error {

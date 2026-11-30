@@ -26,7 +26,7 @@ import { InboundParseError } from '../protocol.ts'
 import type { OneBotApiClient, OneBotResponse } from './api-client.ts'
 import type { OneBotParseOptions } from './events.ts'
 import { decodeReplyTarget, parseOneBotEvent } from './events.ts'
-import { splitReply } from './split.ts'
+import { clampMaxParts, replyFormatGuidance, splitReply } from './split.ts'
 
 export interface OneBotAdapterOptions {
   client: OneBotApiClient
@@ -39,7 +39,7 @@ export interface OneBotAdapterOptions {
   maxTextLength?: number
   /** Send each line of a reply as its own message and drop trailing full stops (default false) */
   splitReplies?: boolean
-  /** Most messages one reply becomes when splitting (default 4) */
+  /** Most messages one reply becomes when splitting (default 8, at most 20) */
   maxParts?: number
   /** Pause before each further message: ms per char and cap (default 120ms/char, 2500ms; 0 = none) */
   typingMsPerChar?: number
@@ -82,7 +82,7 @@ export class OneBotAdapter implements PlatformAdapter {
     this.#autoEscape = true
     this.#parseOptions = { ...(opts.parse ?? {}) }
     this.#splitReplies = opts.splitReplies === true
-    this.#maxParts = opts.maxParts ?? 4
+    this.#maxParts = clampMaxParts(opts.maxParts)
     this.#typingMsPerChar = opts.typingMsPerChar ?? 120
     this.#typingMaxMs = opts.typingMaxMs ?? 2500
     this.#sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
@@ -90,6 +90,11 @@ export class OneBotAdapter implements PlatformAdapter {
 
   parseInbound(raw: unknown): NormalizedMessage | null {
     return parseOneBotEvent(raw, this.#parseOptions)
+  }
+
+  /** How replies are split into messages, told to the reply model (only when splitting is on). */
+  replyFormatGuidance(): string[] {
+    return this.#splitReplies ? replyFormatGuidance(this.#maxParts) : []
   }
 
   /** 供 `/healthz` 与运维日志使用：不暴露 token。 */

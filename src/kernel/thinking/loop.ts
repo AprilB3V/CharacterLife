@@ -90,6 +90,8 @@ export class ThinkingLoop {
 }
 
 export interface DecideContext {
+    /** A turn-local bonus for a matched interest; never feeds the next turn. */
+    interestBonus?: number
   allowed: readonly string[]
   speakThreshold: number
   willingness: Willingness
@@ -98,6 +100,8 @@ export interface DecideContext {
   addressed: boolean
   events: number
   utterances: number
+  /** A fallback draft (thinker failed) stays silent unless she was asked directly. */
+  quietOnFallback?: boolean
 }
 
 /** Apply the decision rules to the thinker's draft. Pure apart from updating willingness. */
@@ -110,13 +114,14 @@ export function decideThought(draft: ThoughtDraft, ctx: DecideContext): ThoughtR
   const askedMe = draft.turn === 'asking_me' && heardSpeech
   const wants = draft.decision !== v.silent
   const value = ctx.willingness.observe({ addressed: ctx.addressed, question: askedMe, events: ctx.events, utterances: ctx.utterances }, ctx.nowSim)
-  const effective = Math.min(1, value + (wants ? ctx.willingness.config.thinkerWants : 0))
+  const effective = Math.min(1, value + (wants ? ctx.willingness.config.thinkerWants : 0) + (ctx.interestBonus ?? 0))
   const result = (decision: string, ruling: string): ThoughtResult => ({ ...draft, decision, proposed: draft.decision, ruling, willingness: effective })
   const replyOr = (fallback: string) => allowed.has(v.reply) ? v.reply : fallback
 
   if (draft.fallback) {
     // Without speech there is nothing to reply to "as before".
     if (!heardSpeech) return result(v.silent, 'thinker unavailable and nobody spoke: stay silent')
+    if (ctx.quietOnFallback && !ctx.addressed) return result(v.silent, 'thinker unavailable and not addressed: stay silent')
     return result(allowed.has(draft.decision) ? draft.decision : replyOr(v.silent), 'thinker unavailable: reply as before')
   }
   // Low confidence only changes a reply she gives anyway into a short question; it never makes her speak.

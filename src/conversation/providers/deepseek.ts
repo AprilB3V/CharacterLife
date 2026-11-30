@@ -20,6 +20,7 @@ import type { ReasoningMode } from './reasoning.ts'
 export interface DeepSeekProviderOptions {
   /** Required unless baseUrl points at a local host (localhost, 127.0.0.1, ::1, *.localhost). */
   apiKey?: string
+  name?: string
   baseUrl?: string
   model?: string
   timeoutMs?: number
@@ -42,7 +43,7 @@ export class ProviderError extends Error {
 const REASONING_TEXT_CAP = 20_000
 
 export class DeepSeekProvider implements LLMProvider {
-  readonly name = 'deepseek'
+  readonly name: string
   readonly model: string
   #apiKey: string
   #baseUrl: string
@@ -52,9 +53,10 @@ export class DeepSeekProvider implements LLMProvider {
 
   constructor(opts: DeepSeekProviderOptions) {
     this.#baseUrl = (opts.baseUrl ?? 'https://api.deepseek.com').replace(/\/+$/, '')
+    this.name = opts.name ?? providerNameFor(this.#baseUrl)
     this.#apiKey = opts.apiKey?.trim() ?? ''
     if (!this.#apiKey && !isLocalBaseUrl(this.#baseUrl)) {
-      throw new ProviderError('Missing API key (set CHARACTERLIFE_MODEL_API_KEY); only local endpoints may omit it')
+      throw new ProviderError('缺少模型 API Key（设置 CHARACTERLIFE_MODEL_API_KEY）；只有本地服务可以不填')
     }
     this.model = opts.model ?? 'deepseek-chat'
     this.#timeoutMs = opts.timeoutMs ?? 60_000
@@ -120,7 +122,7 @@ export class DeepSeekProvider implements LLMProvider {
     if (!response.ok) {
       // 注意：错误体里可能包含请求回显，这里只保留前 400 字符，且不记录 Key。
       throw new ProviderError(
-        `DeepSeek 返回 HTTP ${response.status}: ${raw.slice(0, 400)}`,
+        `模型服务返回 HTTP ${response.status}: ${raw.slice(0, 400)}`,
         response.status,
       )
     }
@@ -133,7 +135,7 @@ export class DeepSeekProvider implements LLMProvider {
     try {
       parsed = JSON.parse(raw) as typeof parsed
     } catch (err) {
-      throw new ProviderError('DeepSeek 响应不是合法 JSON', response.status, { cause: err })
+      throw new ProviderError('模型服务响应不是合法 JSON', response.status, { cause: err })
     }
 
     const choice = parsed.choices?.[0]
@@ -142,7 +144,7 @@ export class DeepSeekProvider implements LLMProvider {
     const rawReasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning
     const messageReasoning = typeof rawReasoning === 'string' ? rawReasoning : ''
     if (typeof text !== 'string') {
-      throw new ProviderError('DeepSeek 响应缺少 choices[0].message.content', response.status)
+      throw new ProviderError('模型服务响应缺少 choices[0].message.content', response.status)
     }
 
     request.onTextDelta?.(text)
@@ -228,7 +230,22 @@ export function isLocalBaseUrl(baseUrl: string | undefined | null): boolean {
 /** CHARACTERLIFE_MODEL_* wins; the older DEEPSEEK_* names keep working. */
 function readModelEnv(env: NodeJS.ProcessEnv): { apiKey: string; baseUrl: string; model: string } {
   const pick = (name: string) => (env[`CHARACTERLIFE_MODEL_${name}`]?.trim() || env[`DEEPSEEK_${name}`]?.trim() || '')
-  return { apiKey: pick('API_KEY'), baseUrl: pick('BASE_URL'), model: pick('MODEL') }
+  // CHARACTERLIFE_MODEL_NAME is what Jingjing-Setup writes; same meaning as _MODEL.
+  const model = env.CHARACTERLIFE_MODEL_MODEL?.trim() || env.CHARACTERLIFE_MODEL_NAME?.trim() || env.DEEPSEEK_MODEL?.trim() || ''
+  // A new endpoint never inherits the old DeepSeek key: that would send it to another vendor.
+  const ownBaseUrl = env.CHARACTERLIFE_MODEL_BASE_URL?.trim()
+  const apiKey = ownBaseUrl ? (env.CHARACTERLIFE_MODEL_API_KEY?.trim() ?? '') : pick('API_KEY')
+  return { apiKey, baseUrl: pick('BASE_URL'), model }
+}
+
+/** Display name from the endpoint host, used when the caller gives none. */
+function providerNameFor(baseUrl: string): string {
+  try {
+    const host = new URL(baseUrl).hostname
+    return host === 'generativelanguage.googleapis.com' ? 'gemini' : host === 'api.deepseek.com' ? 'deepseek' : 'openai-compatible'
+  } catch {
+    return 'openai-compatible'
+  }
 }
 
 /** A real model is configured: an API key, or a local base URL that needs none. */

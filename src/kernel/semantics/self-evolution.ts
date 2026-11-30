@@ -61,7 +61,7 @@ export class SelfEvolution {
     }
 
     /** Install the host's evidence vocabulary before using it; restored ledgers retain their configuration. */
-    configure(instanceId: string, topics: readonly SelfTopic[], profile: Readonly<CharacterProfile>): void {
+    configure(instanceId: string, topics: readonly SelfTopic[], profile: Readonly<CharacterProfile>, appendTopics = false): void {
         this.#sync()
         const seed = this.#integrity.seedStreams().find(stream => stream.name === 'world')?.seed
         if (!seed || !instanceId) throw new Error('Self evolution requires an instance and a registered world seed')
@@ -77,10 +77,22 @@ export class SelfEvolution {
                     Number(seedAnchors.some(s => profile.dislikes.includes(s))),
             })),
         }
-        if (this.#disabled || (this.#config && contentHash(config) !== contentHash(this.#config))) {
+        if (this.#disabled) throw new Error('Self evolution Ledger unavailable')
+        if (this.#config && appendTopics) {
+            if (instanceId !== this.#config.instanceId || seed !== this.#config.worldSeed) throw new Error('Self instance changed')
+            for (const topic of config.topics) {
+                const existing = this.#topics.get(topic.key)
+                if (existing && (topic.interest !== existing.interest || topic.selfBelief !== existing.selfBelief)) {
+                    throw new Error('Self topic changed meaning')
+                }
+            }
+            const additions = config.topics.filter(t => !this.#topics.has(t.key))
+            if (!additions.length) return
+            config.topics = [...this.#topics.values(), ...additions]
+        } else if (this.#config && contentHash(config) !== contentHash(this.#config)) {
             throw new Error('Self evolution configuration conflicts with the Ledger')
-        }
-        if (!this.#config) this.#integrity.record('self.config', 'runtime', config)
+        } else if (this.#config) return
+        this.#integrity.record('self.config', 'runtime', config)
     }
 
     #sync(through = this.#integrity.ledger.size): void {

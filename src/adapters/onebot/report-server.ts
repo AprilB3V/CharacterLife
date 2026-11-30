@@ -20,6 +20,8 @@ import { identityKey } from '../../api/gateway.ts'
 import type { NormalizedMessage } from '../protocol.ts'
 import { verifyOneBotSignature } from './webhook.ts'
 import { isCommandText } from './events.ts'
+import type { GroupListenOptions, GroupListenerHandle } from './group-listener.ts'
+import { createGroupListener } from './group-listener.ts'
 
 export interface OneBotReportServerOptions {
   runtime: RuntimeBundle
@@ -41,6 +43,12 @@ export interface OneBotReportServerOptions {
   /** Longest a merged turn may be held from its first message (default 15000) */
   maxHoldMs?: number
   random?: () => number
+  /**
+   * Hear every group message (needs `parse.groupListen` on the adapter): all of them go into the
+   * group's context, @-mentions are answered as before, and the thinking loop decides whether to
+   * join in on the rest. Null = @-only.
+   */
+  groupListen?: GroupListenOptions | null
 }
 
 interface PendingBatch {
@@ -54,6 +62,7 @@ export interface OneBotReportServerHandle {
   server: Server
   readonly url: string | null
   readonly inflight: number
+  readonly groupListener: GroupListenerHandle | null
   listen(): Promise<{ host: string; port: number; url: string }>
   /** 等待所有在途事件处理完；超时返回 false（测试与优雅退出用） */
   waitIdle(timeoutMs?: number): Promise<boolean>
@@ -93,6 +102,10 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     logger(JSON.stringify({ t: new Date().toISOString(), ...payload }))
   }
 
+  const listener = opts.groupListen
+    ? createGroupListener({ runtime, adapter, options: opts.groupListen, log, track: (p) => track(p), random })
+    : null
+
   if (!secret) {
     log({ level: 'warn', msg: 'OneBot 上报未配置 secret：任何能访问该端口的人都能伪造消息。生产请配置 secret 且只监听回环地址。' })
   }
@@ -125,8 +138,12 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     if (batch.timer) clearTimeout(batch.timer)
     const last = batch.messages[batch.messages.length - 1]!
     const merged: NormalizedMessage = { ...last, text: batch.messages.map((m) => m.text).join('\n') }
+    const groupId = listener && last.scene === 'group' ? last.sceneId : null
     try {
-      const outcome = await runtime.gateway.handleMessage(adapter!, merged, [], undefined, { preAdmitted: true })
+      const sceneData = groupId ? listener!.sceneData(groupId, new Set(batch.messages.map((m) => m.platformMessageId))) : []
+      const outcome = await runtime.gateway.handleMessage(adapter!, merged, [], undefined,
+        { preAdmitted: true, ...(sceneData.length ? { sceneData } : {}) })
+      if (groupId && outcome.reply && outcome.delivery?.ok) listener!.recordSelf(groupId, outcome.reply)
       // The gateway settles the last message id; settle the earlier ones the same way.
       for (const m of batch.messages.slice(0, -1)) {
         runtime.platformStore.updateProcessedStatus(m.platform, m.platformMessageId, outcome.status)
@@ -140,6 +157,14 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
   }
 
   function hold(message: NormalizedMessage): void {
+    if (!replyWait) {
+      // No reply wait: a one-message batch answered at once.
+      let done!: () => void
+      track(new Promise<void>((resolve) => { done = resolve }))
+      batches.set(batchKey(message), { messages: [message], firstAt: Date.now(), timer: null, done })
+      void flush(batchKey(message))
+      return
+    }
     const key = batchKey(message)
     let batch = batches.get(key)
     if (!batch) {
@@ -166,6 +191,12 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     }
     if (!message) return
     const kind = `message/${message.scene}`
+    // Parsed with groupListen: group messages that do not @ the bot arrive too.
+    const groupId = message.scene === 'group' ? message.sceneId : null
+    const overheard = groupId !== null && message.raw.mentioned === false
+    if (overheard && !(listener && listener.listensTo(groupId))) {
+      if (!isCommandText(message.text.trim())) return
+    }
     if (isCommandText(message.text.trim())) {
       // Commands answer at once; anything held for this chat goes first to keep the order.
       await flush(batchKey(message))
@@ -176,6 +207,15 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     if (!admitted.ok) {
       log({ level: 'info', kind, status: admitted.status, instance: null, reason: admitted.reason, ms: Date.now() - started })
       return
+    }
+    if (listener && groupId && listener.listensTo(groupId)) {
+      listener.hear(message)
+      if (overheard) {
+        listener.consider(message)
+        return
+      }
+      // Addressed directly: that reply sees the transcript; the pending overheard pass is dropped.
+      listener.cancel(groupId)
     }
     hold(message)
   }
@@ -220,6 +260,7 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
             adapter: adapter.describe(),
             signature: secret ? 'on' : 'off',
             inflight: inflight.size,
+            ...(listener ? { groupInterests: listener.interestPolicy, pendingGroupBatches: listener.pending } : {}),
           })
           return
         }
@@ -267,7 +308,7 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
         // 先应答：网关不等我们调完模型
         res.writeHead(204).end()
 
-        if (replyWait) {
+        if (replyWait || listener) {
           track(receive(payload, started).catch((err: unknown) => {
             log({ level: 'error', msg: '事件处理失败', error: (err as Error).message })
           }))
@@ -314,6 +355,7 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     get inflight() {
       return inflight.size
     },
+    groupListener: listener,
     async listen() {
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject)
@@ -335,6 +377,7 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     async close() {
       // Held turns are answered now instead of waiting out their timers.
       await Promise.allSettled([...batches.keys()].map((key) => flush(key)))
+      await listener?.flushAll()
       // 先等在途事件处理完（否则正在调模型的这一轮会被直接掐断）
       await handle.waitIdle()
       await new Promise<void>((resolve) => {

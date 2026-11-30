@@ -27,6 +27,7 @@ import { OneBotAdapter } from '../adapters/onebot/adapter.ts'
 import { OneBotApiClient, FetchTransport as OneBotFetchTransport } from '../adapters/onebot/api-client.ts'
 import type { OneBotTransport } from '../adapters/onebot/api-client.ts'
 import type { OneBotParseOptions } from '../adapters/onebot/events.ts'
+import type { GroupListenOptions } from '../adapters/onebot/group-listener.ts'
 import { SillyTavernAdapter } from '../adapters/sillytavern/adapter.ts'
 import { TelegramAdapter } from '../adapters/telegram/adapter.ts'
 import { TelegramApiClient, FetchTransport as TelegramFetchTransport } from '../adapters/telegram/api-client.ts'
@@ -39,12 +40,15 @@ import { SequentialIdFactory } from '../kernel/util/ids.ts'
 import { MockProvider } from '../conversation/providers/mock.ts'
 import { DeepSeekProvider, deepSeekConfigFromEnv, isLocalBaseUrl } from '../conversation/providers/deepseek.ts'
 import { parseReasoningMode, reasoningBody } from '../conversation/providers/reasoning.ts'
+import { SwitchableProvider } from '../conversation/providers/switchable.ts'
+import { modelSettingsPathFor, providerFromProfile, readModelSettings } from '../conversation/providers/model-settings.ts'
 import type { LLMProvider } from '../types.ts'
 import { LlmThinker } from '../kernel/thinking/thinker.ts'
 import type { WillingnessConfig } from '../kernel/thinking/willingness.ts'
 import type { ContextBudget } from '../context/manager.ts'
 import type { ConversationConfig } from '../conversation/service.ts'
 import { WorldService } from '../kernel/world/service.ts'
+import { parseInterestWeights } from '../adapters/onebot/group-interests.ts'
 import { shenZhiweiProfile, shenZhiweiTimeline, shenZhiweiVoice } from '../../examples/characters/shen-zhiwei.ts'
 
 /**
@@ -89,10 +93,17 @@ export interface RuntimeConfig {
   template?: CharacterTemplate
   provider?: LLMProvider
   /**
+   * Console-saved model connections (JSON). Absent: beside a file database (see modelSettingsPathFor);
+   * null turns the feature off. An injected `provider` always wins over saved settings.
+   */
+  modelSettingsPath?: string | null
+  /**
    * Model for the thinking loop (cheap and fast, strict JSON). Absent: `thinkProviderFromEnv()`;
    * when that is not configured either, thinking is off and `/v1/think` refuses.
    */
   thinkProvider?: LLMProvider | null
+  /** When no thinking model is configured, think with the chat model (e.g. group listening). Default false. */
+  thinkWithChat?: boolean
   /** Completion cap for thinking calls; 0 sends none. Default from CHARACTERLIFE_THINK_MAX_TOKENS, else 0. */
   thinkMaxTokens?: number
   willingness?: Partial<WillingnessConfig>
@@ -123,6 +134,8 @@ export interface RuntimeConfig {
     parse?: OneBotParseOptions
     /** Send each line of a reply as its own QQ message (default false) */
     splitReplies?: boolean
+    /** Most messages one split reply becomes (default 8, at most 20) */
+    maxParts?: number
   }
   /** Telegram 机器人（Bot API 长轮询）。没有则完全不挂 Telegram 适配器。 */
   telegram?: {
@@ -174,7 +187,7 @@ export function redactSettings(value: unknown, depth = 0): unknown {
 export interface RuntimeDescription {
   dbPath: string
   worldId: string
-  provider: { name: string; model: string; note: string; settings: Record<string, unknown> }
+  provider: { name: string; model: string; note: string; source?: string; settings: Record<string, unknown> }
   thinking: { name: string; model: string; maxTokens: number; settings: Record<string, unknown> } | null
   conversation: Record<string, unknown>
   contextBudget: Record<string, unknown>
@@ -213,6 +226,10 @@ export interface RuntimeBundle {
   template: CharacterTemplate
   clock: Clock
   provider: LLMProvider
+  /** The same object as `provider`: the console swaps the backing model through it. */
+  chatModel: SwitchableProvider
+  /** Where console-saved model connections live; null when saving is unavailable. */
+  modelSettingsPath: string | null
   /** Thinking loop model; null when thinking is off. */
   thinkProvider: LLMProvider | null
   /** Owner-console thought traces; null when tracing is off. */
@@ -257,6 +274,29 @@ export function chooseProvider(config?: LLMProvider): { provider: LLMProvider; n
   return { provider: new MockProvider({ mode: 'in-character' }), note: 'MockProvider（未配置 CHARACTERLIFE_MODEL_API_KEY 或本地 CHARACTERLIFE_MODEL_BASE_URL）' }
 }
 
+/** Machine-readable origin of a provider picked by chooseProvider. */
+const sourceOf = (provider: LLMProvider, explicit: boolean): string =>
+  explicit ? 'explicit' : provider instanceof MockProvider ? 'mock' : 'env'
+
+/**
+ * Startup model: an injected provider; else the console-saved active connection; else the
+ * environment (chooseProvider). A saved connection whose key is missing falls back with a note.
+ */
+export function chooseStartupProvider(config: { provider?: LLMProvider }, settingsPath: string | null): SwitchableProvider {
+  if (!config.provider && settingsPath) {
+    try {
+      const settings = readModelSettings(settingsPath)
+      const active = settings.profiles.find((item) => item.id === settings.active)
+      if (active) return new SwitchableProvider(providerFromProfile(active), `后台配置「${active.label}」`, `console:${active.id}`)
+    } catch (err) {
+      const fallback = chooseProvider()
+      return new SwitchableProvider(fallback.provider, `${fallback.note}；后台配置不可用：${(err as Error).message}`, sourceOf(fallback.provider, false))
+    }
+  }
+  const chosen = chooseProvider(config.provider)
+  return new SwitchableProvider(chosen.provider, chosen.note, sourceOf(chosen.provider, Boolean(config.provider)))
+}
+
 /**
  * Thinking model from the environment: any OpenAI-compatible endpoint.
  * CHARACTERLIFE_THINK_BASE_URL and CHARACTERLIFE_THINK_MODEL must be set; CHARACTERLIFE_THINK_API_KEY too,
@@ -294,8 +334,11 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
   const persistence = new CharacterPersistence(db)
   const platformStore = new PlatformStore(db)
   const ids = new SequentialIdFactory()
-  const { provider, note } = chooseProvider(config.provider)
-  const thinkProvider = config.thinkProvider === undefined ? thinkProviderFromEnv() : config.thinkProvider
+  const modelSettingsPath = config.modelSettingsPath === undefined ? modelSettingsPathFor(config.dbPath) : config.modelSettingsPath
+  const provider = chooseStartupProvider(config, modelSettingsPath)
+  const note = provider.note
+  const thinkProvider = (config.thinkProvider === undefined ? thinkProviderFromEnv() : config.thinkProvider)
+    ?? (config.thinkWithChat ? provider : null)
   const template = config.template ?? defaultTemplate()
   const tracesPerInstance = config.tracesPerInstance ?? 100
   const traces = tracesPerInstance > 0 ? new TraceStore({ perInstance: tracesPerInstance }) : null
@@ -394,6 +437,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
       capabilities: config.onebot.proactive === false ? { proactive: false } : { proactive: true },
       parse: config.onebot.parse,
       splitReplies: config.onebot.splitReplies === true,
+      ...(config.onebot.maxParts !== undefined ? { maxParts: config.onebot.maxParts } : {}),
     })
     gateway.registerAdapter(onebotAdapter)
   }
@@ -467,9 +511,16 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
     template,
     clock,
     provider,
+    chatModel: provider,
+    modelSettingsPath,
     thinkProvider,
     traces,
-    describe: () => structuredClone(description),
+    // The chat model can be swapped from the console, so its part is read live.
+    describe: () => ({ ...structuredClone(description),
+      provider: { name: provider.name, model: provider.model, note: provider.note, source: provider.source, settings: describeProvider(provider) },
+      thinking: description.thinking && thinkProvider === provider
+        ? { ...structuredClone(description.thinking), name: provider.name, model: provider.model, settings: describeProvider(provider) }
+        : structuredClone(description.thinking) }),
     close: () => db.close(),
     // 便于日志说明当前用的是哪个 provider
     ...({ providerNote: note } as Record<string, unknown>),
@@ -499,8 +550,14 @@ export interface EnvConfig {
     parse: OneBotParseOptions
     /** Send each line of a reply as its own message (ONEBOT_SPLIT_REPLIES, default true) */
     splitReplies: boolean
+    /** Most messages one split reply becomes (ONEBOT_MAX_PARTS, default 8, at most 20) */
+    maxParts?: number
     /** Wait this long (random in range) for follow-up messages before replying; null = reply at once */
     replyWait: { minMs: number; maxMs: number } | null
+    /** Hear every group message and join in selectively (ONEBOT_GROUP_LISTEN=true); null = @-only */
+    groupListen: GroupListenOptions | null
+    /** Think with the chat model when CHARACTERLIFE_THINK_* is not set (ONEBOT_GROUP_THINK_WITH_CHAT, default true) */
+    thinkWithChat: boolean
   } | null
   telegram: {
     token: string
@@ -522,6 +579,28 @@ export function parseWaitRange(raw: string): { minMs: number; maxMs: number } | 
   return { minMs: Math.min(minMs, maxMs), maxMs: Math.max(minMs, maxMs) }
 }
 
+const numberOr = (raw: string | undefined, fallback: number): number => {
+  const value = Number(raw)
+  return raw !== undefined && raw.trim() !== '' && Number.isFinite(value) && value >= 0 ? value : fallback
+}
+
+/** ONEBOT_GROUP_* → group listening options; null unless ONEBOT_GROUP_LISTEN=true. */
+export function groupListenFromEnv(env: NodeJS.ProcessEnv = process.env): GroupListenOptions | null {
+  if (env.ONEBOT_GROUP_LISTEN !== 'true') return null
+  const list = (raw: string | undefined): string[] => (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  const wait = parseWaitRange(env.ONEBOT_GROUP_LISTEN_WAIT_MS ?? '8000-15000')
+  return {
+    groups: list(env.ONEBOT_GROUP_LISTEN_IDS),
+    interestWeights: parseInterestWeights(env.ONEBOT_GROUP_INTEREST_WEIGHTS),
+    ...(wait ? { wait } : {}),
+    cooldownMs: numberOr(env.ONEBOT_GROUP_COOLDOWN_MS, 90_000),
+    maxPerHour: numberOr(env.ONEBOT_GROUP_MAX_PER_HOUR, 12),
+    speakThreshold: Math.min(1, numberOr(env.ONEBOT_GROUP_SPEAK_THRESHOLD, 0.6)),
+    contextLines: Math.max(1, numberOr(env.ONEBOT_GROUP_CONTEXT_LINES, 30)),
+    names: list(env.ONEBOT_GROUP_NAMES),
+  }
+}
+
 export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   const root = process.cwd()
   return {
@@ -530,7 +609,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     host: env.CHARACTERLIFE_HOST ?? '127.0.0.1',
     port: Number(env.CHARACTERLIFE_PORT ?? 8787),
     stIdentity: env.CHARACTERLIFE_ST_IDENTITY ?? 'local-default',
-    deepseekModel: env.CHARACTERLIFE_MODEL_MODEL ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+    deepseekModel: env.CHARACTERLIFE_MODEL_MODEL ?? env.CHARACTERLIFE_MODEL_NAME ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
     // 世界交互默认关闭：不设 CLWORLD_ENABLED=true 时整条链路不存在。
     world:
       env.CLWORLD_ENABLED === 'true'
@@ -574,8 +653,12 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
           allowNonLoopback: env.ONEBOT_ALLOW_PUBLIC === 'true',
           proactive: env.ONEBOT_PROACTIVE !== 'false',
           splitReplies: env.ONEBOT_SPLIT_REPLIES !== 'false',
+          ...(env.ONEBOT_MAX_PARTS ? { maxParts: Number(env.ONEBOT_MAX_PARTS) } : {}),
           replyWait: parseWaitRange(env.ONEBOT_REPLY_WAIT_MS ?? '3000-5000'),
+          groupListen: groupListenFromEnv(env),
+          thinkWithChat: env.ONEBOT_GROUP_LISTEN === 'true' && env.ONEBOT_GROUP_THINK_WITH_CHAT !== 'false',
           parse: {
+            groupListen: env.ONEBOT_GROUP_LISTEN === 'true',
             selfId: env.ONEBOT_SELF_ID ?? null,
             groupMentionOnly: env.ONEBOT_GROUP_MENTION_ONLY !== 'false',
             allowGroupCommands: env.ONEBOT_ALLOW_GROUP_COMMANDS !== 'false',

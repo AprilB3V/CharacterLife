@@ -14,6 +14,9 @@
  *   CHARACTERLIFE_DEFAULT_CHARACTER 可选；默认角色的包 id（不填时示例角色鲸鲸，其次沈知微，再其次第一个）
  *   CHARACTERLIFE_CHARACTER_PACK 可选；只跑这一个角色包（docs/CHARACTER_PACK.md），用 CHARACTERLIFE_DB
  *   CHARACTERLIFE_AUTO_MIGRATE  默认开；设为 false 时，改过版本的角色不自动迁移旧对话
+ *   CHARACTERLIFE_ST_CARD     可选；SillyTavern 角色卡（.png / .json），只跑这一个角色，用 CHARACTERLIFE_DB
+ *   CHARACTERLIFE_ST_LOREBOOK 可选；额外 World Info 文件，多个用 ; 分隔（卡内嵌的 Lorebook 自动启用）
+ *   CHARACTERLIFE_ST_CARD_VERSION 可选；模板版本（默认 1）。改卡后重导入必须 +1，否则旧实例哈希校验失败
  *
  * 运行：
  *   $env:CHARACTERLIFE_API_TOKEN = "local-dev-token-123"
@@ -27,6 +30,8 @@ import { createCharacterRouter } from '../../src/api/character-router.ts'
 import { bootTelegram } from '../telegram/boot.ts'
 import { bootConsole } from '../console-boot.ts'
 import { loadCharacterLibrary, prepareCharacterDatabase } from '../character-module.ts'
+import { readFileSync } from 'node:fs'
+import { importSillyTavern } from '../../src/adapters/sillytavern/card-import.ts'
 
 const env = loadEnvConfig()
 if (!env.token) {
@@ -35,7 +40,36 @@ if (!env.token) {
   process.exit(2)
 }
 
-const library = await loadCharacterLibrary(env.dbPath)
+const cardPath = process.env.CHARACTERLIFE_ST_CARD?.trim()
+const imported = cardPath
+  ? importSillyTavern(new Uint8Array(readFileSync(cardPath)), {
+      version: Number(process.env.CHARACTERLIFE_ST_CARD_VERSION ?? 1),
+      lorebooks: (process.env.CHARACTERLIFE_ST_LOREBOOK ?? '')
+        .split(';')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p) => readFileSync(p, 'utf-8')),
+    })
+  : null
+if (imported) {
+  const entries = imported.lorebooks.reduce((n, b) => n + b.entries.length, 0)
+  console.log(`已导入角色卡：${imported.template.profile.name}（${imported.template.id}@${imported.template.version}，Lorebook ${entries} 条）`)
+  for (const w of imported.warnings) console.warn(`⚠️ ${w}`)
+}
+
+// An imported card runs alone on CHARACTERLIFE_DB, like CHARACTERLIFE_CHARACTER_PACK.
+const library = imported
+  ? {
+      entries: [{
+        template: imported.template,
+        modelId: `characterlife/${imported.template.id}`,
+        label: imported.template.profile.name,
+        dbPath: env.dbPath,
+      }],
+      skipped: [] as string[],
+      dir: null,
+    }
+  : await loadCharacterLibrary(env.dbPath)
 for (const line of library.skipped) console.error(`⚠ 跳过角色包 ${line}`)
 
 const worldId = process.env.CHARACTERLIFE_WORLD ?? 'world_local'
@@ -63,6 +97,7 @@ for (const [index, entry] of library.entries.entries()) {
     template: entry.template,
     worldId,
     auditFile: null,
+    ...(imported?.referenceData ? { referenceData: imported.referenceData } : {}),
     ...(index === 0 && telegramConfig ? { telegram: telegramConfig } : {}),
   })
   const prepared = prepareCharacterDatabase(runtime, entry.dbPath)

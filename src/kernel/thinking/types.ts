@@ -31,6 +31,8 @@ export interface ThoughtTerm {
 
 /** Structured output of one thinking step. Free prose is never accepted. */
 export interface ThoughtDraft {
+    /** Validated catalog label selected by the thinker for this batch. */
+    matchedInterest?: string
   heard: string
   meant: string
   meantConf: number
@@ -96,6 +98,7 @@ export interface ThinkingPolicy {
 }
 
 export interface ThinkRequest {
+    interestLabels?: readonly string[]
   inputs: readonly ThinkInput[]
   previous: ThoughtDraft | null
   chainDepth: number

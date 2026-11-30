@@ -157,6 +157,10 @@ npm run continuity   # A：纯 Prompt + 近期对话 / B：持久化人格+状�
 
 结果写入 `reports/PERSONA_CONTINUITY.md`。
 
+使用 Gemini 时，打开 `Jingjing-Setup.cmd`，点击「使用 Gemini」。窗口会填入 Google 的 OpenAI 兼容地址与 `gemini-flash-latest`，也可以手动指定模型。填写 Google AI Studio 的 Key，或在启动窗口前设置 `GEMINI_API_KEY`，然后点击「保存并启动 / 重启」。其他兼容服务可以直接填写地址、模型与密钥。手工配置使用 `CHARACTERLIFE_MODEL_BASE_URL`、`CHARACTERLIFE_MODEL_MODEL`（`CHARACTERLIFE_MODEL_NAME` 同义）和 `CHARACTERLIFE_MODEL_API_KEY` 三项；本地服务（Ollama、LM Studio）可以不填 Key。
+
+Windows 上已有鲸鲸配置时，双击 `Jingjing-Setup.cmd` 打开 API 管理窗口。先登录 SnowLuma，再填写模型 API 地址、模型名称和 Key，点击「保存并启动 / 重启」。已连接的主人后台也可通过「模型 API 与备份」打开同一窗口。「备份当前 API」保存已生效或待启动的配置，「恢复备份」载入上一份，再启动或重启以应用。配置与单份备份均由当前 Windows 用户的 DPAPI 加密，保存在 `data/profiles/jingjing-api.protected` 和 `jingjing-api.backup`。首次保存前沿用原配置档和环境变量。
+
 ### 8.4 V0.2 跨平台（QQ / OneBot / SillyTavern）
 
 ```bash
@@ -188,6 +192,14 @@ scripts\cl.cmd say dev 你好 在吗     # dev 配置档连假网关：模拟 QQ
 # SillyTavern：启动 OpenAI 兼容 API
 $env:CHARACTERLIFE_API_TOKEN = "local-dev-token-123"
 npm run st:server          # 输出里直接给出酒馆要填的 Base URL 与 Key
+
+# SillyTavern：导入酒馆角色卡（.png / V1–V3 .json）和 Lorebook 替代沈知微
+$env:CHARACTERLIFE_ST_CARD = "D:\cards\aria.png"
+$env:CHARACTERLIFE_ST_LOREBOOK = "D:\cards\world.json"   # 可选，多个用 ; 分隔；卡内嵌 Lorebook 自动启用
+$env:CHARACTERLIFE_ST_CARD_VERSION = "1"                  # 改卡后重导入必须 +1
+npm run st:server
+# 代码里用：importSillyTavern(bytes, opts) → { template, referenceData, warnings }
+# 卡内 system_prompt / post_history_instructions 不导入；Lorebook 只作只读参考资料注入
 
 # SillyTavern：按酒馆实际请求结构跑一遍（模型列表→对话→新会话→记忆→SSE）
 npm run st:demo
