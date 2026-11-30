@@ -9,6 +9,9 @@
  */
 
 import { detectInjectionMarkers } from '../kernel/util/text.ts'
+import { contentLength, isLowIncrement, normalizeUtterance } from '../kernel/util/utterance.ts'
+
+export { isLowIncrement } from '../kernel/util/utterance.ts'
 
 export const STYLE_STATE_KEY = 'style.v1'
 
@@ -22,11 +25,6 @@ const MAX_JOKE_CANDIDATES = 40
 const MAX_JOKES_RENDERED = 4
 const MAX_JOKE_CHARS = 12
 const RECENT_LINES = 12
-
-const FILLERS = new Set([
-    '嗯', '嗯嗯', '嗯呢', '哦', '哦哦', '噢', '喔', '啊', '额', '呃', '行', '行吧', '好', '好的', '好吧', '可以', '对', '对对',
-    '是', '是的', '哈', '哈哈', '哈哈哈', '哈哈哈哈', '嘿嘿', '呵呵', '笑死', '草', '6', '666', 'ok', 'okk', '在', '在吗', '收到', '懂', '懂了',
-])
 
 export interface StyleStats {
     /** Informative lines learned from */
@@ -72,26 +70,6 @@ export function emptyStyleState(): ConversationStyleState {
 }
 
 const EMOJI = /\p{Extended_Pictographic}|\[[^\]]{1,6}\]|[(（][^()（）]{0,6}[)）]/u
-const TRAILING_PUNCT = /[\s。.！!？?~～…,，、]+$/u
-
-/** Normalised form used for repeat and in-joke matching. */
-function normalise(line: string): string {
-    return line.trim().replace(TRAILING_PUNCT, '').toLowerCase()
-}
-
-/** Characters that carry content (punctuation and spaces do not). */
-function contentLength(line: string): number {
-    return line.replace(/[\s\p{P}\p{S}]/gu, '').length
-}
-
-/** True when a line adds little: fillers, two characters or fewer, or a repeat of a recent line. */
-export function isLowIncrement(line: string, recent: readonly string[] = []): boolean {
-    const n = normalise(line)
-    if (!n) return true
-    if (FILLERS.has(n)) return true
-    if (contentLength(n) <= 2) return true
-    return recent.includes(n)
-}
 
 /** Short, one line, and free of quote or bracket characters that could break out of the data block. */
 function isSafeJoke(text: string): boolean {
@@ -107,7 +85,7 @@ export function observeTurn(state: ConversationStyleState, text: string, nowSim:
     if (lines.length === 0) return next
     for (const line of lines) {
         const low = isLowIncrement(line, next.recent)
-        const n = normalise(line)
+        const n = normalizeUtterance(line)
         if (low) {
             // Injection-looking text never becomes an in-joke that gets rendered back.
             if (n && isSafeJoke(n) && detectInjectionMarkers(line).length === 0) {

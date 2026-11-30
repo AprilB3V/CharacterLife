@@ -39,6 +39,34 @@ export interface OneBotReplyTarget {
   target: string
 }
 
+export interface OneBotConductContext {
+    selfName: string
+    wasSentToGroup(groupId: string, messageId: string): boolean
+}
+
+const DIRECT_SPEECH = /^(?:你|您|请问|请帮|帮我|能不能|可不可以|在吗|在不在|怎么看|早安|晚安|你好|谢谢|辛苦了|(?:can|could|would|will|do|are|did) you\b|please\b|hi\b|hello\b|thanks\b)/iu
+
+/** Accept a vocative, including a trailing ", Name"; mentioning a person in passing is insufficient. */
+function addressedByName(text: string, name: string): boolean {
+    const line = text.normalize('NFKC').trim().toLowerCase()
+    const self = name.normalize('NFKC').trim().toLowerCase()
+    if (!self) return false
+    if (line.startsWith(self)) {
+        const rest = line.slice(self.length)
+        if (!rest.trim() || /^[\s!?。~.…]+$/u.test(rest)) return true
+        if (/^[a-z0-9]/iu.test(rest) && /[a-z0-9]$/iu.test(self)) return false
+        const speech = rest.replace(/^[\s,:]+/u, '')
+        if (DIRECT_SPEECH.test(speech)) return true
+        if (!/^[\s,:]/u.test(rest)) return false
+        return /^请(?:介绍|解释|回答|推荐|说|讲|教|看|给|把|告诉)/u.test(speech) ||
+            /(?:吗|呢|么|吧|\?)[\s?!。~.…]*$/u.test(speech)
+    }
+    const end = line.replace(/[!?。.~…]+$/u, '').trimEnd()
+    if (!end.endsWith(self)) return false
+    const before = end.slice(0, -self.length).trimEnd()
+    return before.endsWith(',') && DIRECT_SPEECH.test(before)
+}
+
 export function encodeReplyTarget(target: OneBotReplyTarget): string {
   return JSON.stringify(target)
 }
@@ -91,6 +119,12 @@ export interface ExtractedContent {
   mentionedSelf: boolean
 }
 
+interface SegmentContent extends ExtractedContent {
+    mentionedOther: boolean
+    mentionAll: boolean
+    quotedMessageId: string | null
+}
+
 function asString(value: unknown): string | null {
   if (typeof value === 'string' && value.length > 0) return value
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
@@ -107,8 +141,22 @@ function idOf(value: unknown): string | null {
  * OneBot 11 允许两种格式，网关默认发数组，部分实现发 CQ 字符串，两种都要能读。
  */
 export function extractContent(message: unknown, rawMessage: unknown, selfId: string | null): ExtractedContent {
+    const { text, mentionedSelf } = extractSegments(message, rawMessage, selfId)
+    return { text, mentionedSelf }
+}
+
+function extractSegments(message: unknown, rawMessage: unknown, selfId: string | null): SegmentContent {
   const parts: string[] = []
   let mentionedSelf = false
+  let mentionedOther = false
+  let mentionAll = false
+  let quotedMessageId: string | null = null
+
+    const mention = (qq: string | null): void => {
+        if (qq === 'all') mentionAll = true
+        else if (selfId && qq === selfId) mentionedSelf = true
+        else if (qq) mentionedOther = true
+    }
 
   const handleCQString = (raw: string): void => {
     const matches = [...raw.matchAll(CQ_CODE)]
@@ -123,8 +171,9 @@ export function extractContent(message: unknown, rawMessage: unknown, selfId: st
       const type = m[1]!
       const params = m[2] ?? ''
       if (type === 'at') {
-        const qq = cqParam(params, 'qq')
-        if (selfId && qq === selfId) mentionedSelf = true
+        mention(cqParam(params, 'qq'))
+      } else if (type === 'reply') {
+        quotedMessageId ??= cqParam(params, 'id')
       } else if (type === 'image') {
         parts.push('[图片]')
       } else if (type === 'face' || type === 'mface') {
@@ -146,12 +195,9 @@ export function extractContent(message: unknown, rawMessage: unknown, selfId: st
         case 'text':
           if (typeof data.text === 'string') parts.push(data.text)
           break
-        case 'at': {
-          const qq = asString(data.qq)
-          if (selfId && qq === selfId) mentionedSelf = true
-          // @全体成员 不当作 @机器人
+        case 'at':
+          mention(asString(data.qq))
           break
-        }
         case 'image':
           parts.push('[图片]')
           break
@@ -165,7 +211,7 @@ export function extractContent(message: unknown, rawMessage: unknown, selfId: st
         case 'mface':
           break
         case 'reply':
-          /* 引用段：回复对象信息，不进正文 */
+          quotedMessageId ??= idOf(data.id)
           break
         default:
           if (typeof data.text === 'string') parts.push(data.text)
@@ -177,7 +223,7 @@ export function extractContent(message: unknown, rawMessage: unknown, selfId: st
     handleCQString(rawMessage)
   }
 
-  return { text: sanitizeOneBotText(decodeCQEscapes(parts.join(''))), mentionedSelf }
+  return { text: sanitizeOneBotText(decodeCQEscapes(parts.join(''))), mentionedSelf, mentionedOther, mentionAll, quotedMessageId }
 }
 
 function parseTimestamp(value: unknown): number {
@@ -214,7 +260,7 @@ const SCENE_BY_MESSAGE_TYPE: Record<string, SceneKind | undefined> = {
 }
 
 /** 解析一条 OneBot 事件；不是消息事件时返回 null。 */
-export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}): NormalizedMessage | null {
+export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}, conduct?: OneBotConductContext): NormalizedMessage | null {
   if (!raw || typeof raw !== 'object') throw new InboundParseError('OneBot 事件不是对象')
   const event = raw as Record<string, unknown>
 
@@ -242,15 +288,20 @@ export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}): N
   const groupId = idOf(event.group_id)
   if (scene === 'group' && !groupId) throw new InboundParseError('OneBot 群消息缺少 group_id')
 
-  const { text, mentionedSelf } = extractContent(event.message, event.raw_message, selfId)
+    const { text, mentionedSelf, mentionedOther, mentionAll, quotedMessageId } = extractSegments(event.message, event.raw_message, selfId)
+    const replyId = idOf(event.reply_message_id)
+    const quote = quotedMessageId ?? replyId
+    const addressing = conduct ? {
+        mentionedSelf,
+        quotedSelf: !!(scene === 'group' && groupId && quote && conduct.wasSentToGroup(groupId, quote)),
+        mentionAll,
+        namedSelf: !mentionedOther && addressedByName(text, conduct.selfName),
+    } : undefined
 
-  // 群聊：没被 @ 且不是指令 → 丢弃（不改状态，也不调用模型）
-  if (scene === 'group') {
-    if (opts.groupMentionOnly !== false && !mentionedSelf) {
-      const allowCommands = opts.allowGroupCommands !== false
-      if (!(allowCommands && isCommandText(text))) return null
+    if (scene === 'group' && !mentionedSelf && (conduct || opts.groupMentionOnly !== false)) {
+        const eligible = isCommandText(text) ? opts.allowGroupCommands !== false : addressing?.quotedSelf || addressing?.namedSelf
+        if (!eligible) return null
     }
-  }
 
   const sceneId = scene === 'group' ? groupId : null
   const replyTarget: OneBotReplyTarget =
@@ -273,8 +324,8 @@ export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}): N
     text,
     timestamp: parseTimestamp(event.time),
     replyTarget: encodeReplyTarget(replyTarget),
-    // OneBot 的 reply 段没有统一字段位置：数组格式在 message 里，这里只取 top-level 兜底
-    replyToMessageId: idOf(event.reply_message_id),
+    replyToMessageId: conduct ? quote : replyId,
+    ...(addressing ? { addressing } : {}),
     trust: 'untrusted',
     raw: {
       postType,

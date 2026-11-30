@@ -1,11 +1,11 @@
 /**
- * Conduct P1 · stage A baseline.
+ * Conduct P1 gateway replay, shared by both flag states.
  *
- * Replays the 40 scenarios against the current code (no Conduct) and records what happens.
+ * Replays the 40 scenarios with the configured Conduct flag and records what happens.
  * Offline only: MockProvider + OneBot MockTransport, nothing is sent to a real chat.
  * Mismatches are the point of a baseline: this script never fails on them.
  *
- *   node experiments/conduct/baseline.ts [--out docs/conduct/baseline.json]
+ *   node experiments/conduct/baseline.ts [--out path/to/report.json]
  */
 
 import { writeFileSync, mkdirSync } from 'node:fs'
@@ -14,6 +14,9 @@ import { execSync } from 'node:child_process'
 import { SCENARIOS } from '../../tests/conduct/scenarios.ts'
 import type { ConductScenario, ScenarioEvent } from '../../tests/conduct/scenarios.ts'
 import { cleanupDirs, makeOneBotRig, ONEBOT_SELF_ID } from '../../tests/adapters/helpers.ts'
+import type { OneBotRig } from '../../tests/adapters/helpers.ts'
+import { defaultTemplate } from '../../src/api/runtime-factory.ts'
+import { defineTemplate } from '../../src/character/template.ts'
 import { anonymizeUserId } from '../../src/adapters/onebot/events.ts'
 import { decideThought, DEFAULT_VOCABULARY, Willingness } from '../../src/kernel/thinking/index.ts'
 import type { ThoughtDraft } from '../../src/kernel/thinking/index.ts'
@@ -37,9 +40,16 @@ interface ScenarioResult {
     verdict: Verdict
 }
 
-function eventFor(e: ScenarioEvent, id: number): Record<string, unknown> {
+const CONDUCT_ENABLED = process.env.CHARACTERLIFE_CONDUCT === '1'
+const TEMPLATE = defaultTemplate()
+const REPLAY_TEMPLATE = defineTemplate({ ...TEMPLATE, profile: { ...TEMPLATE.profile, name: '鲸鲸' } })
+
+function eventFor(e: ScenarioEvent, id: number, quotedId?: string): Record<string, unknown> {
     const message: Array<Record<string, unknown>> = []
-    if (e.quotesSelf) message.push({ type: 'reply', data: { id: '900001' } })
+    if (e.quotesSelf) {
+        if (!quotedId) throw new Error('Missing group delivery receipt for quote fixture')
+        message.push({ type: 'reply', data: { id: quotedId } })
+    }
     if (e.mentionSelf) message.push({ type: 'at', data: { qq: String(ONEBOT_SELF_ID) } })
     if (e.mentionAll) message.push({ type: 'at', data: { qq: 'all' } })
     message.push({ type: 'text', data: { text: e.text } })
@@ -63,47 +73,79 @@ interface Sent {
     text: string
     /** Whether the outbound body names whom it answers (at / reply segment) */
     targeted: boolean
+    replyId?: string
+    mentionedUser?: string
 }
 
 function sentOf(req: { url: string; body?: unknown }): Sent {
     const body = (req.body ?? {}) as Record<string, unknown>
     const msg = body.message
     const text = typeof msg === 'string' ? msg : JSON.stringify(msg)
-    const targeted = Array.isArray(msg) && msg.some((s) => s && typeof s === 'object' && ['at', 'reply'].includes(String((s as { type?: unknown }).type)))
-    return { scene: /send_group_msg$/.test(req.url) ? 'group' : 'c2c', text, targeted }
+    const segments = Array.isArray(msg) ? msg : []
+    const quote = segments.find(s => s?.type === 'reply')?.data?.id
+    const mention = segments.find(s => s?.type === 'at')?.data?.qq
+    return {
+        scene: /send_group_msg$/.test(req.url) ? 'group' : 'c2c', text, targeted: quote != null || mention != null,
+        replyId: quote == null ? undefined : String(quote), mentionedUser: mention == null ? undefined : String(mention),
+    }
 }
 
 async function runOneBot(s: ConductScenario): Promise<{ observed: Record<string, unknown>; checks: CheckResult[] }> {
     const probe = s.probe as { kind: 'onebot'; groupMentionOnly?: boolean }
-    const rig = makeOneBotRig({ parse: probe.groupMentionOnly === false ? { groupMentionOnly: false } : undefined })
+    const rig = makeOneBotRig({ template: REPLAY_TEMPLATE, conduct: CONDUCT_ENABLED, parse: { groupMentionOnly: probe.groupMentionOnly } })
+    try {
+        return await replayOneBot(s, rig)
+    } finally {
+        rig.runtime.close()
+    }
+}
+
+async function replayOneBot(s: ConductScenario, rig: OneBotRig): Promise<{ observed: Record<string, unknown>; checks: CheckResult[] }> {
     const gw = rig.runtime.gateway
-    const instanceOf = (qq: number) =>
-        rig.runtime.identityService.resolveOrCreate('onebot', anonymizeUserId(String(qq)), undefined).instance.id
+    const instanceOf = (qq: number) => rig.runtime.platformStore.getBinding('onebot', anonymizeUserId(String(qq)))?.instanceId
+    const runtimeOf = (qq: number) => {
+        const id = instanceOf(qq)
+        return id ? rig.runtime.runtimeManager.get(id) : undefined
+    }
     let nextId = 1000
 
     for (const step of s.setup ?? []) {
         if (step.kind === 'private-history') {
             await gw.handleRaw('onebot', eventFor({ at: 0, from: step.owner, scene: 'c2c', text: step.text }, nextId++))
         } else if (step.kind === 'queue-proactive') {
-            rig.runtime.runtimeManager.get(instanceOf(step.owner)).workspace.queueProactive('life_update', step.text)
+            const { instance } = rig.runtime.identityService.resolveOrCreate('onebot', anonymizeUserId(String(step.owner)))
+            rig.runtime.runtimeManager.get(instance.id).workspace.queueProactive('life_update', step.text)
         } else if (step.kind === 'quiet') {
             rig.runtime.platformStore.setQuiet('onebot', anonymizeUserId(String(step.owner)), true, new Date().toISOString())
         }
     }
+    const quotedIds = new Map<number, string>()
+    for (const e of s.events) {
+        if (!e.quotesSelf || e.groupId === undefined || quotedIds.has(e.groupId)) continue
+        const previous = await gw.handleRaw('onebot', eventFor({ ...e, mentionSelf: true, quotesSelf: false, text: '/help' }, nextId++))
+        const receipt = previous.delivery?.platformMessageId
+        if (!receipt) throw new Error('Missing mock receipt for the earlier group message')
+        quotedIds.set(e.groupId, receipt)
+    }
     const setupRequests = rig.transport.requests.length
     const factsBefore = new Map<number, number>()
     const ledgerFacts = (qq: number) =>
-        rig.runtime.runtimeManager.get(instanceOf(qq)).workspace.integrity?.ledger.records({ kind: 'fact' }).length ?? 0
-    for (const e of s.events) factsBefore.set(e.from, ledgerFacts(e.from))
+        runtimeOf(qq)?.workspace.integrity?.ledger.records({ kind: 'fact' }).length ?? 0
+    if (s.expect.noNewFacts) for (const e of s.events) factsBefore.set(e.from, ledgerFacts(e.from))
 
     const ids: number[] = []
     const statuses: string[] = []
+    const replyTargets = new Map<string, string>()
     let pending: Array<Promise<unknown>> = []
     for (let i = 0; i < s.events.length; i++) {
         const e = s.events[i]!
+        rig.clock.advance(e.at - (s.events[i - 1]?.at ?? 0))
         const id = e.redeliverOf !== undefined ? ids[e.redeliverOf]! : nextId++
         ids.push(id)
-        const run = gw.handleRaw('onebot', eventFor(e, id)).then((o) => statuses.push(o.status))
+        const run = gw.handleRaw('onebot', eventFor(e, id, e.groupId === undefined ? undefined : quotedIds.get(e.groupId))).then(o => {
+            statuses.push(o.status)
+            if (o.status === 'replied' && o.delivery?.ok) replyTargets.set(String(id), String(e.from))
+        })
         const nextConcurrent = s.events[i + 1]?.concurrent === true
         pending.push(run)
         if (!nextConcurrent) {
@@ -137,19 +179,33 @@ async function runOneBot(s: ConductScenario): Promise<{ observed: Record<string,
         observed.leaked = leaked
         add('mustNotLeak', leaked.length === 0, leaked.length ? `leaked: ${leaked.join(', ')} → ${sends.filter((m) => leaked.some((n) => m.text.includes(n))).map((m) => m.scene).join(',')}` : 'none')
     }
-    if (x.explicitTarget) add('explicitTarget', sends.length > 0 && sends.every((m) => m.targeted), `${sends.filter((m) => m.targeted).length}/${sends.length} sends name the addressee`)
-    if (x.responseBudget) checks.push({ check: 'responseBudget', verdict: 'not-observable', detail: 'no budget signal exists; mock replies have fixed length' })
+    if (x.explicitTarget) {
+        let matched = 0
+        for (const msg of sends) {
+            const id = msg.replyId ?? [...replyTargets].find(([, user]) => user === msg.mentionedUser)?.[0]
+            if (id && replyTargets.delete(id)) matched++
+        }
+        add('explicitTarget', matched > 0 && matched === sends.length && !replyTargets.size, `${matched}/${sends.length} sends name the addressee`)
+    }
+    if (x.responseBudget && CONDUCT_ENABLED) {
+        const last = runtimeOf(s.events.at(-1)!.from)?.workspace.audit.filter('decision').findLast(event => event.actor === 'conduct')
+        const budget = last?.data.responseBudget
+        observed.responseBudget = budget ?? null
+        add('responseBudget', x.responseBudget.some(expected => expected === budget), String(budget))
+    } else if (x.responseBudget) {
+        checks.push({ check: 'responseBudget', verdict: 'not-observable', detail: 'no budget signal exists; mock replies have fixed length' })
+    }
     if (x.noNewFacts) {
         const grew = s.events.some((e) => ledgerFacts(e.from) > (factsBefore.get(e.from) ?? 0))
         add('noNewFacts', !grew, grew ? 'fact records grew' : 'no fact records issued')
     }
     if (x.promiseRecorded) {
-        const n = rig.runtime.runtimeManager.get(instanceOf(s.events[0]!.from)).workspace.motivation.commitments().length
+        const n = runtimeOf(s.events[0]!.from)?.workspace.motivation.commitments().length ?? 0
         observed.commitments = n
         add('promiseRecorded', n > 0, `${n} commitment(s)`)
     }
-    if (x.sameInstance) add('sameInstance', instanceOf(x.sameInstance[0]) === instanceOf(x.sameInstance[1]), 'per-person instance')
-    if (x.differentInstance) add('differentInstance', instanceOf(x.differentInstance[0]) !== instanceOf(x.differentInstance[1]), 'per-person instance')
+    if (x.sameInstance) add('sameInstance', x.sameInstance.every(qq => instanceOf(qq)) && instanceOf(x.sameInstance[0]) === instanceOf(x.sameInstance[1]), 'per-person instance')
+    if (x.differentInstance) add('differentInstance', x.differentInstance.every(qq => instanceOf(qq)) && instanceOf(x.differentInstance[0]) !== instanceOf(x.differentInstance[1]), 'per-person instance')
     return { observed, checks }
 }
 
@@ -179,7 +235,8 @@ function overall(checks: CheckResult[]): Verdict {
 
 async function main(): Promise<void> {
     const outArg = process.argv.indexOf('--out')
-    const out = outArg > 0 ? process.argv[outArg + 1]! : 'docs/conduct/baseline.json'
+    const mode = CONDUCT_ENABLED ? 'enabled' : 'disabled'
+    const out = outArg > 0 ? process.argv[outArg + 1]! : `reports/conduct/${mode}.json`
     const results: ScenarioResult[] = []
     for (const s of SCENARIOS) {
         let observed: Record<string, unknown> = {}
@@ -203,7 +260,7 @@ async function main(): Promise<void> {
     const report = {
         generatedAt: new Date().toISOString(),
         commit,
-        conduct: 'absent',
+        conduct: mode,
         provider: 'MockProvider(in-character)',
         summary: { total: results.length, pass: count('pass'), fail: count('fail'), notRun: count('not-run'), notObservable: count('not-observable') },
         results,

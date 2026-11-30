@@ -125,8 +125,19 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     if (batch.timer) clearTimeout(batch.timer)
     const last = batch.messages[batch.messages.length - 1]!
     const merged: NormalizedMessage = { ...last, text: batch.messages.map((m) => m.text).join('\n') }
+    let conductEvidenceRefs: string[] | undefined
+    if (last.addressing && batch.messages.length > 1) {
+        merged.addressing = {
+            mentionedSelf: batch.messages.some(m => m.addressing?.mentionedSelf),
+            quotedSelf: batch.messages.some(m => m.addressing?.quotedSelf),
+            namedSelf: batch.messages.some(m => m.addressing?.namedSelf),
+            mentionAll: batch.messages.some(m => m.addressing?.mentionAll),
+        }
+        conductEvidenceRefs = batch.messages.flatMap(m =>
+            m.addressing?.quotedSelf && m.replyToMessageId ? [m.platformMessageId, m.replyToMessageId] : [m.platformMessageId])
+    }
     try {
-      const outcome = await runtime.gateway.handleMessage(adapter!, merged, [], undefined, { preAdmitted: true })
+      const outcome = await runtime.gateway.handleMessage(adapter!, merged, [], undefined, { preAdmitted: true, conductEvidenceRefs })
       // The gateway settles the last message id; settle the earlier ones the same way.
       for (const m of batch.messages.slice(0, -1)) {
         runtime.platformStore.updateProcessedStatus(m.platform, m.platformMessageId, outcome.status)

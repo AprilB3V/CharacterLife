@@ -21,7 +21,7 @@ export type ScenarioSource = 'real-pattern' | 'synthetic'
 
 /** One inbound platform event in a replay. Ids are fake; `isBot` is ground truth the platform does not tell us. */
 export interface ScenarioEvent {
-    /** Offset from scenario start, ms (informational; the offline rig replays in order) */
+    /** Offset from scenario start in milliseconds on the replay clock. */
     at: number
     /** Fake QQ number of the sender */
     from: number
@@ -210,7 +210,7 @@ export const SCENARIOS: ConductScenario[] = [
         title: 'Two members ask at once',
         events: [
             { at: 0, from: MEMBER_A, scene: 'group', groupId: GROUP, mentionSelf: true, text: '今天开门吗' },
-            { at: 1200, from: MEMBER_B, scene: 'group', groupId: GROUP, mentionSelf: true, text: '上次那个罐子卖了没' },
+            { at: 1200, from: MEMBER_B, scene: 'group', groupId: GROUP, mentionSelf: true, text: '上次那个罐子卖了没', concurrent: true },
         ],
         expect: { minSends: 1, maxSends: 2, explicitTarget: true, notes: 'Each answer must say whom it answers (@ or quote).' },
         probe: { kind: 'onebot' },

@@ -81,7 +81,10 @@ console.log(`数据库：${env.dbPath}`)
 console.log(`角色：${runtime.template.profile.name}（${runtime.template.id} v${runtime.template.version}）`)
 console.log(`对话格式：${conversationStyle ? '学习对方说话方式与节奏' : '关闭'}`)
 console.log(`回复节奏：${cfg.replyWait ? `等待 ${cfg.replyWait.minMs}~${cfg.replyWait.maxMs}ms 合并补充消息` : '立即回复'}，${cfg.splitReplies ? '按行拆条发送' : '整条发送'}`)
-console.log(`群聊策略：${cfg.parse.groupMentionOnly === false ? '每条消息都回应（慎用）' : '仅被 @ 或 /指令时回应'}`)
+const groupPolicy = runtime.describe().adapters.onebot?.conduct
+    ? 'Conduct 已开启，识别 @、直接点名和本群引用，按群节奏回应'
+    : cfg.parse.groupMentionOnly === false ? '每条消息都回应（慎用）' : '仅被 @ 或 /指令时回应'
+console.log(`群聊策略：${groupPolicy}`)
 console.log(`隐私：${cfg.parse.anonymizeUserIds === false ? '⚠ 直接存 QQ 号' : 'QQ 号哈希为假名后落库'}`)
 console.log(`上报签名：${cfg.secret ? '已启用' : '⚠ 未配置 secret（任何本机进程都能伪造消息）'}`)
 const ownerConsole = await bootConsole(runtime)

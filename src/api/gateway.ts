@@ -23,9 +23,11 @@ import type {
 } from '../adapters/protocol.ts'
 import type { PlatformStore } from '../persistence/platform-store.ts'
 import type { IdentityService } from '../identity/identity-service.ts'
-import type { InstanceRuntimeManager } from '../runtime/instance-runtime.ts'
+import type { InstanceRuntime, InstanceRuntimeManager } from '../runtime/instance-runtime.ts'
 import type { Clock } from '../kernel/util/clock.ts'
-import { handleCommand } from './commands.ts'
+import { handleCommand, isSupportedCommand } from './commands.ts'
+import { BUDGET_GUIDANCE, CONDUCT_RULE, ConductGroups } from '../kernel/conduct/index.ts'
+import type { ConductDecision } from '../kernel/conduct/index.ts'
 
 export type InboundStatus =
   | 'replied'
@@ -50,6 +52,7 @@ export interface InboundOutcome {
 }
 
 export interface GatewayOptions {
+    conduct?: boolean
   platformStore: PlatformStore
   identityService: IdentityService
   runtimeManager: InstanceRuntimeManager
@@ -109,13 +112,21 @@ export function threadKey(message: Pick<NormalizedMessage, 'identity' | 'scene' 
   return (message.scene === 'group' || message.scene === 'guild') && message.sceneId ? `${key}#${message.scene}:${message.sceneId}` : key
 }
 
+function auditConduct(runtime: InstanceRuntime, decision: ConductDecision): void {
+    const { integrity, audit } = runtime.workspace
+    const rule = integrity?.ensureRule('conduct', 'conduct.v1', CONDUCT_RULE)
+    audit.append('decision', 'conduct', decision.action, { ...decision, ruleHash: rule?.ruleHash ?? null })
+}
+
 export class MessageGateway {
   #adapters = new Map<string, PlatformAdapter>()
   #opts: GatewayOptions
   #limiter: FixedWindowLimiter
+    #conduct: ConductGroups | null
 
   constructor(opts: GatewayOptions) {
     this.#opts = opts
+    this.#conduct = opts.conduct ? new ConductGroups() : null
     this.#limiter = new FixedWindowLimiter(opts.rateLimit?.windowMs ?? 60_000, opts.rateLimit?.maxPerWindow ?? 20)
   }
 
@@ -189,6 +200,8 @@ export class MessageGateway {
       thoughtData?: string[]
       /** Idempotency and rate limit were already applied by `admit` (the thinking loop). */
       preAdmitted?: boolean
+        /** IDs of every original message and verified quote in a merged OneBot batch. */
+        conductEvidenceRefs?: readonly string[]
       /** Over the context budget: reply nothing (empty reply, no delivery) instead of the fixed safe reply. */
       silentOnBudgetExceeded?: boolean
       /** False when the text is not the person's own words (e.g. event-only thinking turns). */
@@ -241,6 +254,30 @@ export class MessageGateway {
     }
     }
 
+    let decision: ConductDecision | undefined
+    if (this.#conduct && adapter.platform === 'onebot' && (message.scene === 'group' || message.scene === 'c2c')) {
+        decision = this.#conduct.decide({
+            scene: message.scene, messageId: message.platformMessageId, text: message.text,
+            addressing: message.addressing, replyToMessageId: message.replyToMessageId,
+            evidenceRefs: options.conductEvidenceRefs, command: isSupportedCommand(message.text),
+        }, message.sceneId, key, clock.nowSim())
+        if (decision.action === 'ignore') {
+            const binding = platformStore.getBinding(message.platform, message.identity.platformUserId)
+            if (binding) {
+                const ignored = decision
+                await runtimeManager.withLock(binding.instanceId, () => {
+                    auditConduct(runtimeManager.get(binding.instanceId), ignored)
+                })
+            }
+            platformStore.updateProcessedStatus(message.platform, message.platformMessageId, 'ignored')
+            return {
+                status: 'ignored', platform: message.platform, platformMessageId: message.platformMessageId,
+                instanceId: binding?.instanceId ?? null, sessionId: null, reply: null, delivery: null,
+                reason: decision.reasonCodes.join(','), usage: null,
+            }
+        }
+    }
+
     // 3) 身份 → 实例
     const resolved = identityService.resolveOrCreate(
       message.platform,
@@ -253,6 +290,7 @@ export class MessageGateway {
 
     // 4) 每实例互斥：同一实例的多平台消息串行化
     const outcome = await runtimeManager.withLock(instanceId, async () => {
+      if (decision) auditConduct(runtime, decision)
       const sessionId = runtimeManager.ensureSession(runtime, thread)
       const quiet = platformStore.isQuiet(message.platform, message.identity.platformUserId)
 
@@ -270,7 +308,7 @@ export class MessageGateway {
         bindTargetPlatform: this.#opts.bindTargetPlatform,
       })
       if (command.handled) {
-        const outbound = this.#outbound(message, command.text)
+        const outbound = this.#outbound(message, command.text, decision?.target)
         const delivery = await this.#deliver(adapter, outbound)
         runtimeManager.saveSnapshot(runtime)
         return { reply: command.text, sessionId: runtime.sessionIds.get(thread) ?? sessionId, delivery, status: 'command' as InboundStatus }
@@ -306,12 +344,15 @@ export class MessageGateway {
       }
 
       // 4.3 调角色引擎
+      const guidance = decision?.responseBudget
+          ? [...(options.guidance ?? []), BUDGET_GUIDANCE[decision.responseBudget]]
+          : options.guidance
       const result = await runtimeManager.send(runtime, {
         onReplyDelta,
         identityKey: thread,
         text: message.text,
         notices: [...extraNotices, ...notices],
-        ...(options.guidance?.length ? { guidance: options.guidance } : {}),
+        ...(guidance?.length ? { guidance } : {}),
         ...(options.thoughtData?.length ? { thoughtData: options.thoughtData } : {}),
         ...(options.silentOnBudgetExceeded ? { silentOnBudgetExceeded: true } : {}),
         ...(options.learnStyle === false ? { learnStyle: false } : {}),
@@ -324,7 +365,7 @@ export class MessageGateway {
       }
 
       // 4.4 发送回复
-      const outbound = this.#outbound(message, result.reply)
+      const outbound = this.#outbound(message, result.reply, decision?.target)
       const delivery = await this.#deliver(adapter, outbound)
       if (delivery.queued) {
         runtime.workspace.queueProactive('boundary_pushback', result.reply)
@@ -398,14 +439,14 @@ export class MessageGateway {
     })
   }
 
-  #outbound(message: NormalizedMessage, text: string): OutboundMessage {
+  #outbound(message: NormalizedMessage, text: string, replyToMessageId = message.platformMessageId): OutboundMessage {
     return {
       platform: message.platform,
       identity: message.identity,
       scene: message.scene,
       sceneId: message.sceneId,
       replyTarget: message.replyTarget,
-      replyToMessageId: message.platformMessageId,
+      replyToMessageId,
       text,
       proactive: false,
       inboundAt: message.timestamp,

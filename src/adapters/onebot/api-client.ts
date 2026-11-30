@@ -151,7 +151,16 @@ export class OneBotApiClient {
     })
   }
 
-  async sendGroup(opts: { groupId: string | number; text: string; autoEscape?: boolean }): Promise<OneBotResponse<{ message_id?: number | string }>> {
+  async sendGroup(opts: { groupId: string | number; text: string; autoEscape?: boolean; replyToMessageId?: string | null }): Promise<OneBotResponse<{ message_id?: number | string }>> {
+    if (opts.replyToMessageId) {
+        return this.call('send_group_msg', {
+            group_id: numericId(opts.groupId),
+            message: [
+                { type: 'reply', data: { id: opts.replyToMessageId } },
+                { type: 'text', data: { text: opts.text } },
+            ],
+        })
+    }
     return this.call('send_group_msg', {
       group_id: numericId(opts.groupId),
       message: opts.text,
