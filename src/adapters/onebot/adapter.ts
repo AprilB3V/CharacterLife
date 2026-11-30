@@ -10,21 +10,22 @@
  * | 主动消息 | 需账号额度 + 用户开关，默认 false | 网关能发就能发，默认 true |
  * | 被动回复窗口 | 单聊 60 分钟 / 群 5 分钟 | 无平台窗口（网关自身控频） |
  * | 同一条消息回复次数 | 单聊 4 次 / 群 5 次 | 无限（但会自限流） |
- * | 消息体裁 | 只支持文本 | 也只支持文本（图片/语音未实现） |
+ * | Media | Text | Group images in, text out |
  *
  * 发送失败一律返回结构化 `MessageDeliveryResult`，绝不抛到引擎里。
  */
 
 import type {
   MessageDeliveryResult,
-  NormalizedMessage,
   OutboundMessage,
   PlatformAdapter,
   PlatformCapabilities,
 } from '../protocol.ts'
 import { InboundParseError } from '../protocol.ts'
 import type { OneBotApiClient, OneBotResponse } from './api-client.ts'
-import type { OneBotConductContext, OneBotParseOptions } from './events.ts'
+import type { LLMProvider } from '../../kernel/types.ts'
+import type { OneBotConductContext, OneBotMessage, OneBotParseOptions } from './events.ts'
+import { readGroupImages } from './vision.ts'
 import { decodeReplyTarget, parseOneBotEvent } from './events.ts'
 import { clampMaxParts, replyFormatGuidance, splitReply } from './split.ts'
 
@@ -32,6 +33,7 @@ export interface OneBotAdapterOptions {
     /** Enable Conduct addressing for the configured character. */
     conductName?: string
   client: OneBotApiClient
+    visionProvider?: LLMProvider
   /** 覆盖能力声明；默认值见 ONEBOT_DEFAULT_CAPABILITIES */
   capabilities?: Partial<PlatformCapabilities>
   /** 入站解析选项（群聊 @ 策略、匿名化、昵称） */
@@ -60,12 +62,17 @@ export const ONEBOT_DEFAULT_CAPABILITIES: PlatformCapabilities = {
   webhookSignature: false,
 }
 
+const CONCURRENT_IMAGE_READS = 3
+const QUEUED_IMAGE_READS = 8
 const MAX_SENT_GROUP_MESSAGES = 2048
 
 export class OneBotAdapter implements PlatformAdapter {
   readonly platform = 'onebot'
   readonly capabilities: PlatformCapabilities
   #client: OneBotApiClient
+    #visionProvider?: LLMProvider
+    #activeImageReads = 0
+    #imageQueue: Array<() => void> = []
   #now: () => number
   #maxTextLength: number
   #autoEscape: boolean
@@ -82,6 +89,7 @@ export class OneBotAdapter implements PlatformAdapter {
 
   constructor(opts: OneBotAdapterOptions) {
     this.#client = opts.client
+    this.#visionProvider = opts.visionProvider
     this.capabilities = { ...ONEBOT_DEFAULT_CAPABILITIES, ...(opts.capabilities ?? {}) }
     this.#now = opts.now ?? Date.now
     this.#maxTextLength = opts.maxTextLength ?? 1500
@@ -100,9 +108,30 @@ export class OneBotAdapter implements PlatformAdapter {
     this.#sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   }
 
-  parseInbound(raw: unknown): NormalizedMessage | null {
+  parseInbound(raw: unknown): OneBotMessage | null {
     return parseOneBotEvent(raw, this.#parseOptions, this.#conduct)
   }
+
+    get visionModel(): string | null {
+        return this.#visionProvider?.acceptsImageInput ? this.#visionProvider.model : null
+    }
+
+    async readAttachments(message: OneBotMessage): Promise<string[]> {
+        if (!this.#visionProvider || message.scene !== 'group' || !(message.images?.length || message.replyToMessageId)) return []
+        if (this.#activeImageReads < CONCURRENT_IMAGE_READS) {
+            this.#activeImageReads++
+        } else {
+            if (this.#imageQueue.length >= QUEUED_IMAGE_READS) return ['当前识图请求较多，图片未能处理。']
+            await new Promise<void>(resolve => this.#imageQueue.push(resolve))
+        }
+        try {
+            return await readGroupImages(message, this.#client, this.#visionProvider)
+        } finally {
+            const next = this.#imageQueue.shift()
+            if (next) next()
+            else this.#activeImageReads--
+        }
+    }
 
   /** How replies are split into messages, told to the reply model (only when splitting is on). */
   replyFormatGuidance(): string[] {

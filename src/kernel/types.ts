@@ -423,6 +423,8 @@ export interface Usage {
 export interface LLMMessage {
   role: 'user' | 'assistant'
   content: string
+    /** Transient image inputs for a vision call. Never put these in conversation history. */
+    imageDataUrls?: readonly string[]
 }
 
 export interface LLMRequest {
@@ -455,6 +457,7 @@ export interface LLMResponse {
 export interface LLMProvider {
   readonly name: string
   readonly model: string
+    readonly acceptsImageInput?: boolean
   complete(request: LLMRequest): Promise<LLMResponse>
   /** Optional non-secret settings (endpoint, request options) shown by the owner console. */
   describe?(): Record<string, unknown>

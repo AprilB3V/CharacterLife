@@ -154,8 +154,8 @@ const telegram = env.telegram ? await bootTelegram(primary.runtime, env.telegram
 const ownerConsole = await bootConsole(primary.runtime)
 
 process.on('SIGINT', () => {
-  void Promise.allSettled([router.close(), telegram?.stop(), ownerConsole?.close()]).finally(() => {
-    for (const r of running) r.runtime.close()
+  void Promise.allSettled([router.close(), telegram?.stop(), ownerConsole?.close()]).finally(async () => {
+    await Promise.allSettled(running.map((r) => r.runtime.close()))
     process.exit(0)
   })
 })

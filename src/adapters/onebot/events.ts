@@ -122,6 +122,19 @@ export interface ExtractedContent {
   text: string
   /** 是否 @ 了机器人自己 */
   mentionedSelf: boolean
+    images: OneBotImage[]
+    replyId: string | null
+}
+
+export interface OneBotImage {
+    url?: string
+    file?: string
+}
+
+export interface OneBotMessage extends NormalizedMessage {
+    images?: OneBotImage[]
+    /** Resolves when attachmentData is ready. Kept only for this admitted event. */
+    imagesReady?: Promise<void>
 }
 
 interface SegmentContent extends ExtractedContent {
@@ -146,8 +159,8 @@ function idOf(value: unknown): string | null {
  * OneBot 11 允许两种格式，网关默认发数组，部分实现发 CQ 字符串，两种都要能读。
  */
 export function extractContent(message: unknown, rawMessage: unknown, selfId: string | null): ExtractedContent {
-    const { text, mentionedSelf } = extractSegments(message, rawMessage, selfId)
-    return { text, mentionedSelf }
+    const { text, mentionedSelf, images, replyId } = extractSegments(message, rawMessage, selfId)
+    return { text, mentionedSelf, images, replyId }
 }
 
 function extractSegments(message: unknown, rawMessage: unknown, selfId: string | null): SegmentContent {
@@ -156,11 +169,19 @@ function extractSegments(message: unknown, rawMessage: unknown, selfId: string |
   let mentionedOther = false
   let mentionAll = false
   let quotedMessageId: string | null = null
+    const images: OneBotImage[] = []
 
     const mention = (qq: string | null): void => {
         if (qq === 'all') mentionAll = true
         else if (selfId && qq === selfId) mentionedSelf = true
         else if (qq) mentionedOther = true
+    }
+    const addImage = (url: unknown, file: unknown): void => {
+        parts.push('[图片]')
+        images.push({
+            ...(typeof url === 'string' && url ? { url } : {}),
+            ...(typeof file === 'string' && file ? { file } : {}),
+        })
     }
 
   const handleCQString = (raw: string): void => {
@@ -180,7 +201,7 @@ function extractSegments(message: unknown, rawMessage: unknown, selfId: string |
       } else if (type === 'reply') {
         quotedMessageId ??= cqParam(params, 'id')
       } else if (type === 'image') {
-        parts.push('[图片]')
+          addImage(decodeCQEscapes(cqParam(params, 'url') ?? ''), decodeCQEscapes(cqParam(params, 'file') ?? ''))
       } else if (type === 'face' || type === 'mface') {
         /* 表情无信息量，丢弃 */
       } else if (type === 'record') {
@@ -204,7 +225,7 @@ function extractSegments(message: unknown, rawMessage: unknown, selfId: string |
           mention(asString(data.qq))
           break
         case 'image':
-          parts.push('[图片]')
+            addImage(data.url, data.file || data.file_id)
           break
         case 'record':
           parts.push('[语音]')
@@ -228,7 +249,7 @@ function extractSegments(message: unknown, rawMessage: unknown, selfId: string |
     handleCQString(rawMessage)
   }
 
-  return { text: sanitizeOneBotText(decodeCQEscapes(parts.join(''))), mentionedSelf, mentionedOther, mentionAll, quotedMessageId }
+  return { text: sanitizeOneBotText(decodeCQEscapes(parts.join(''))), mentionedSelf, images, replyId: quotedMessageId, mentionedOther, mentionAll, quotedMessageId }
 }
 
 function parseTimestamp(value: unknown): number {
@@ -265,7 +286,7 @@ const SCENE_BY_MESSAGE_TYPE: Record<string, SceneKind | undefined> = {
 }
 
 /** 解析一条 OneBot 事件；不是消息事件时返回 null。 */
-export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}, conduct?: OneBotConductContext): NormalizedMessage | null {
+export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}, conduct?: OneBotConductContext): OneBotMessage | null {
   if (!raw || typeof raw !== 'object') throw new InboundParseError('OneBot 事件不是对象')
   const event = raw as Record<string, unknown>
 
@@ -293,7 +314,7 @@ export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}, co
   const groupId = idOf(event.group_id)
   if (scene === 'group' && !groupId) throw new InboundParseError('OneBot 群消息缺少 group_id')
 
-    const { text, mentionedSelf, mentionedOther, mentionAll, quotedMessageId } = extractSegments(event.message, event.raw_message, selfId)
+    const { text, mentionedSelf, mentionedOther, mentionAll, quotedMessageId, images } = extractSegments(event.message, event.raw_message, selfId)
     const replyId = idOf(event.reply_message_id)
     const quote = quotedMessageId ?? replyId
     const addressing = conduct ? {
@@ -329,11 +350,12 @@ export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}, co
     },
     scene,
     sceneId,
-    text,
+    text: text || (scene === 'group' && (replyId || event.reply_message_id) ? '[引用消息]' : ''),
     timestamp: parseTimestamp(event.time),
     replyTarget: encodeReplyTarget(replyTarget),
-    replyToMessageId: conduct ? quote : replyId,
+    replyToMessageId: quote,
     ...(addressing ? { addressing } : {}),
+    ...(scene === 'group' && images.length ? { images } : {}),
     trust: 'untrusted',
     raw: {
       postType,

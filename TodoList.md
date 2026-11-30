@@ -91,3 +91,5 @@
 - **2026-11-24 · 示例角色鲸鲸 / Claude**：新增 `characters/jingjing`（以视频搭档仓库 QQ 闲聊版 v3 为底稿，去掉当铺、店主和游戏边界，主导者已审阅修订）和英文版 `characters/jingjing-en`；未指定角色时默认鲸鲸。发现英文角色会用中文回复（内核输出协议写死「中文回复」），新增 `CharacterProfile.replyLanguage`：非中文角色包自动填入，系统提示词按它要求回复语言；中文包哈希不变。DECISIONS §22 加两行。新增 1 项测试，`npm test` 618/618，typecheck 通过。实测（本地 qwen3:8b）：中英文鲸鲸各 5 轮，语言、边界、口吻符合人设。
 
 - **2026-11-29 · CL-017 / Codex** 在自主循环接入 Self 反思、掷骰与 Ledger 投影。48 模拟小时内沈知微形成修旧书兴趣和修书能力认知，10 次检定重算一致，完整链核对通过。同处境对照中，读取已学兴趣后从休息改选修书。新增 8 项测试覆盖真实世界回执、脚本模型提议、拒绝与失败、掉盘重试、SQLite 重启和下一轮聊天。独立审查发现的 SQLite 键序、断链和擦除权威后的证据失效问题已修正。全量 `npm test` 626/626，`npm run typecheck` 通过。校准与真实模型自然反思频率留待实验。见 DECISIONS §23。
+
+- **2026-11-30 · OneBot 识图 / open_floor / 社交认知收口 / Claude**：把主检出上未提交的改动分两批提交到 `feat/onebot-vision-social`：后台模型 Key 改为 DPAPI 加密存储（`cc6470e`）；群聊识图（`ONEBOT_VISION`）、公开邀聊 `open_floor`、社交认知开关 `CHARACTERLIFE_SOCIAL` 与群场景不写个人记忆（`452ae28`）。随后合入 main（含 #26–#28，`b1ad456`），与 Conduct 的点名/引用判定、兴趣加权、多角色酒馆服务合并；`tests/console-model.test.ts` 改为检查 Key 加密落盘，重启经控制台解密。`npm test` 718/718，`npm run typecheck` 通过。未验证：更新后的真实 QQ 群识图与 open_floor 收发；未推送。

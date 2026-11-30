@@ -65,7 +65,8 @@ test('a stored key is reused only for the same origin, so it never reaches anoth
     assert.equal(modelSettingsPathFor(':memory:', {}), null)
 })
 
-test('console saves a Gemini connection, swaps the live model, and never echoes the key', async () => {
+// Saving a direct key needs Windows DPAPI; other platforms only save environment or keyless profiles.
+test('console saves a Gemini connection, swaps the live model, and never echoes the key', { skip: process.platform !== 'win32' }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cl-model-'))
     const app = await boot(dir)
     try {
@@ -89,19 +90,22 @@ test('console saves a Gemini connection, swaps the live model, and never echoes 
         assert.ok(!info.text.includes(SECRET), 'the key never leaves the server')
         assert.equal(info.json.active, saved.json.id)
         assert.equal(info.json.profiles[0].keySource, 'stored')
-        assert.equal(JSON.parse(readFileSync(join(dir, 'model-settings.json'), 'utf8')).profiles[0].apiKey, SECRET)
+        // Saved keys are DPAPI-protected (src/console/model-keys.ts); the file never holds the plain key.
+        const onDisk = readFileSync(join(dir, 'model-settings.json'), 'utf8')
+        assert.ok(!onDisk.includes(SECRET), 'the key is not stored in plain text')
+        assert.ok(JSON.parse(onDisk).profiles[0].apiKeyDpapi, 'the key is stored encrypted')
 
         // Editing with an empty key keeps the stored one.
         const edited = await app.call('/model/profiles', { ...draft, id: saved.json.id, apiKey: '', model: 'gemini-a' })
         assert.equal(edited.status, 200, edited.text)
         assert.equal(app.runtime.provider.model, 'gemini-a', 'editing the active connection applies at once')
 
-        // A restart picks the saved connection up.
-        const again = assembleRuntime({ dbPath: ':memory:', worldId: 'world_test', auditFile: null, modelSettingsPath: join(dir, 'model-settings.json') })
+        // A restart picks the saved connection up once the console has opened the encrypted key.
+        const again = await boot(dir)
         try {
-            assert.equal(again.provider.model, 'gemini-a')
-            assert.match(again.describe().provider.note, /后台配置/)
-        } finally { again.close() }
+            assert.equal(again.runtime.provider.model, 'gemini-a')
+            assert.match(again.runtime.describe().provider.note, /后台配置/)
+        } finally { await again.close() }
 
         const removed = await app.call(`/model/profiles/${saved.json.id}/delete`, {})
         assert.equal(removed.status, 200, removed.text)

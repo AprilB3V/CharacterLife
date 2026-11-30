@@ -191,13 +191,13 @@ export function createConsoleServer(opts: ConsoleServerOptions): ConsoleServerHa
                 const body = await readBody(req)
                 if (parts[2] === 'test') return send(res, 200, await models.test(body))
                 if (parts[2] === 'models') return send(res, 200, await models.models(body))
-                if (parts[2] === 'profiles') return send(res, 200, models.save(body))
-                if (parts[2] === 'use-env') return send(res, 200, models.use(null))
+                if (parts[2] === 'profiles') return send(res, 200, await models.save(body))
+                if (parts[2] === 'use-env') return send(res, 200, await models.use(null))
             }
             if (method === 'POST' && parts.length === 5 && parts[2] === 'profiles') {
                 await readBody(req)
-                if (parts[4] === 'activate') return send(res, 200, models.use(parts[3]!))
-                if (parts[4] === 'delete') return send(res, 200, models.remove(parts[3]!))
+                if (parts[4] === 'activate') return send(res, 200, await models.use(parts[3]!))
+                if (parts[4] === 'delete') return send(res, 200, await models.remove(parts[3]!))
             }
             throw new ConsoleError(404, 'NOT_FOUND', '未知路径')
         }
@@ -300,13 +300,16 @@ export function createConsoleServer(opts: ConsoleServerOptions): ConsoleServerHa
 
     return {
         server,
-        listen: () => new Promise((resolve, reject) => {
-            server.once('error', reject)
-            server.listen(opts.port ?? 8788, host, () => {
-                const address = server.address() as AddressInfo
-                resolve({ url: `http://${host}:${address.port}` })
+        listen: async () => {
+            await models.initialize()
+            return new Promise((resolve, reject) => {
+                server.once('error', reject)
+                server.listen(opts.port ?? 8788, host, () => {
+                    const address = server.address() as AddressInfo
+                    resolve({ url: `http://${host}:${address.port}` })
+                })
             })
-        }),
+        },
         close: () => new Promise(resolve => server.close(() => resolve())),
     }
 }

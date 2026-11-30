@@ -39,6 +39,7 @@ import { analyzeMessage } from '../runtime/signals.ts'
 import { capText } from '../runtime/trace.ts'
 import type { TraceMemoryRef, TurnTrace } from '../runtime/trace.ts'
 import { CONVERSATION_ACTOR } from '../kernel/policy/policy.ts'
+import type { TurnBrief } from '../runtime/social/runtime.ts'
 import { admitWorldIntents } from '../kernel/world/admission.ts'
 import type { WorldService } from '../kernel/world/service.ts'
 import type { WorldActionCapability } from '../kernel/world/contracts.ts'
@@ -290,6 +291,9 @@ export class ConversationService {
     options: {
       /** Trusted decision guidance for the behavior rationale. */
       guidance?: string[]
+      social?: TurnBrief
+      /** A shared conversation keeps personal memory out of both recall and capture. */
+      sharedScene?: boolean
       /** Lines the other party said earlier that got no reply; the model sees them, perception does not repeat them. */
       prior?: readonly string[]
       /**
@@ -319,7 +323,8 @@ export class ConversationService {
     this.#onUserPercept?.(userPercept)
     const decided = this.#workspace.decide(signals)
     // Guidance from the thinking loop joins the rationale; it never changes permissions.
-    const decision = options.guidance?.length ? { ...decided, rationale: [...decided.rationale, ...options.guidance] } : decided
+    const guidance = [...(options.guidance ?? []), ...(options.social?.guidance ?? [])]
+    const decision = guidance.length ? { ...decided, rationale: [...decided.rationale, ...guidance] } : decided
     if (trace) {
       trace.draft.turnId = turnId
       trace.draft.signals = { ...signals } as unknown as Record<string, unknown>
@@ -340,18 +345,19 @@ export class ConversationService {
       : undefined
 
     // Pinned layer first: it rides every turn, so the other channels need not spend slots on it.
-    const pinned = this.#workspace.memory.pinned({ limit: this.#config.pinnedLimit, budgetChars: this.#config.pinnedBudgetChars })
+    const personalMemory = options.sharedScene ? undefined : this.#workspace.memory
+    const pinned = personalMemory?.pinned({ limit: this.#config.pinnedLimit, budgetChars: this.#config.pinnedBudgetChars }) ?? []
     const pinnedIds = new Set(pinned.map((m) => m.id))
-    const retrieved = this.#workspace.memory.search(userText, {
+    const retrieved = personalMemory?.search(userText, {
       nowSim,
       limit: this.#config.memoryLimit,
       budgetChars: this.#config.memoryBudgetChars,
       curve: this.#config.memoryCurve ?? undefined,
-    })
+    }) ?? []
     // Second channel: memories named by a cue in the user's words, outside the lexical top-k.
     // A cue hit that is also in the lexical top-k moves to the cue group, so it keeps cue priority
     // when the context budget trims memories.
-    const cued = this.#workspace.memory.recallByCues(userText, { limit: this.#config.cueLimit, excludeIds: pinnedIds })
+    const cued = personalMemory?.recallByCues(userText, { limit: this.#config.cueLimit, excludeIds: pinnedIds }) ?? []
     const cuedIds = new Set(cued.map((r) => r.entry.id))
     const lexicalOnly = retrieved.map((r) => r.entry).filter((m) => !cuedIds.has(m.id) && !pinnedIds.has(m.id))
     const recalledMemories = [...pinned, ...lexicalOnly, ...cued.map((r) => r.entry)]
@@ -426,7 +432,7 @@ export class ConversationService {
     const referenceData = this.#referenceData?.(`${userText}\n${observationData}`) ?? ''
     const worldReference = worldPrompt ? renderWorldPromptSection(worldPrompt, 'reference') : ''
     const learnedSelf = renderSelfEntries(this.#workspace.self.evolution?.entries() ?? [])
-    const contextUserText = [userText, observationData, worldReference, referenceData, this.#contextData?.(), learnedSelf].filter(Boolean).join('\n\n')
+    const contextUserText = [userText, observationData, worldReference, referenceData, this.#contextData?.(), options.social?.data, learnedSelf].filter(Boolean).join('\n\n')
 
     // 有 ContextManager 时走预算化组装；否则退回 V0.1 的固定轮数拼装（向后兼容）。
     let messages: LLMMessage[]
@@ -687,6 +693,10 @@ export class ConversationService {
     for (const write of memoryWrites) {
       const traceWrite = (result: 'written' | 'held' | 'skipped', status: string = write.status) => trace?.memories.push({ kind: write.kind,
         title: write.title, content: capText(write.content, 2000), status, result })
+      if (options.sharedScene) {
+          traceWrite('skipped', 'shared_scene')
+          continue
+      }
       // Recall about recall ("no record of X") is not stored: it would outrank the real fact.
       if (isAbsenceClaim(write.title, write.content)) {
         traceWrite('skipped')

@@ -1,6 +1,5 @@
 /**
- * Social cognition host layer (T1a): extractor, rendering, switchable runtime wrapper.
- * Not wired into InstanceRuntimeManager yet (T1b).
+ * Social cognition host layer for private conversations and shared scenes.
  */
 
 export * from './extractor.ts'

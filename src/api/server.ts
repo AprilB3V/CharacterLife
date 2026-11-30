@@ -555,8 +555,11 @@ export function createApiServer(opts: ApiServerOptions): ApiServerHandle {
             identity.displayName,
           )
           const rt = runtime.runtimeManager.get(resolved.instance.id)
-          const sessionId = runtime.runtimeManager.newSession(rt, `sillytavern:${identity.platformUserId}`)
-          runtime.runtimeManager.saveSnapshot(rt)
+          const sessionId = await runtime.runtimeManager.withLock(rt.instanceId, () => {
+              const next = runtime.runtimeManager.newSession(rt, `sillytavern:${identity.platformUserId}`)
+              runtime.runtimeManager.saveSnapshot(rt)
+              return next
+          })
           json(res, 200, { instanceId: resolved.instance.id, sessionId })
           return
         }

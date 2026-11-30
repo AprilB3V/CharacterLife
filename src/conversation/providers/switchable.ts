@@ -20,6 +20,7 @@ export class SwitchableProvider implements LLMProvider {
 
     get name(): string { return this.#inner.name }
     get model(): string { return this.#inner.model }
+    get acceptsImageInput(): boolean { return this.#inner.acceptsImageInput === true }
     /** Human-readable origin of the current model, e.g. "后台配置「Gemini」". */
     get note(): string { return this.#note }
     /** Machine-readable origin: 'explicit' | 'env' | 'mock' | 'console:<profileId>'. */

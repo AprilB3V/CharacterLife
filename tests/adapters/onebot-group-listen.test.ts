@@ -15,6 +15,8 @@ import type { OneBotApiClient } from '../../src/adapters/onebot/api-client.ts'
 import { anonymizeUserId, parseOneBotEvent } from '../../src/adapters/onebot/events.ts'
 import type { GroupListenOptions } from '../../src/adapters/onebot/group-listener.ts'
 import { createGroupInterests, parseInterestWeights } from '../../src/adapters/onebot/group-interests.ts'
+import { socialSpeaker } from '../../src/runtime/instance-runtime.ts'
+import { SOCIAL_STATE_KEY } from '../../src/kernel/social/index.ts'
 import { createOneBotReportServer } from '../../src/adapters/onebot/report-server.ts'
 import { cleanupDirs, freshDir, oneBotGroupEvent } from './helpers.ts'
 
@@ -51,7 +53,7 @@ function fakeThinker(decision: () => string, turn = 'done', interestId?: number)
 }
 
 function setup(opts: { decision?: () => string; listen?: GroupListenOptions; thinker?: LLMProvider | null; turn?: string;
-    interestId?: number; dbPath?: string; failChat?: boolean; conduct?: boolean } = {}) {
+    interestId?: number; dbPath?: string; failChat?: boolean; social?: boolean; socialExtractor?: LLMProvider; conduct?: boolean } = {}) {
   const chatRequests: string[] = []
   const mock = new MockProvider({ mode: 'in-character' })
   const chat: LLMProvider = {
@@ -65,11 +67,12 @@ function setup(opts: { decision?: () => string; listen?: GroupListenOptions; thi
   }
   const thinker = fakeThinker(opts.decision ?? (() => 'reply'), opts.turn, opts.interestId)
   const { client, sent } = groupClient()
-  const parse = { selfId: 10001, groupListen: true }
+  const parse = { selfId: 10001, groupListen: true, captureNickname: opts.social === true }
   const runtime = assembleRuntime({
     dbPath: opts.dbPath ?? join(freshDir(), 'onebot-group-listen.db'),
     worldId: 'world_onebot_group_listen',
     provider: chat,
+    social: opts.social ?? false, socialExtractor: opts.socialExtractor,
     thinkProvider: opts.thinker === undefined ? thinker.provider : opts.thinker,
     clock: new ManualClock(0),
     onebot: { baseUrl: 'http://127.0.0.1:1', parse },
@@ -122,6 +125,88 @@ describe('OneBot · group listen parsing', () => {
 })
 
 describe('OneBot · group listening', () => {
+    it('samples admitted speakers once across silence and @, isolates group and private state, and restores it', async () => {
+        const dbPath = join(freshDir(), 'group-social.db')
+        const a = socialSpeaker('onebot:' + anonymizeUserId('20002')).about
+        const b = socialSpeaker('onebot:' + anonymizeUserId('20003')).about
+        const calls: string[] = []
+        const extractor: LLMProvider = {
+            name: 'extract', model: 'fixture',
+            async complete(request) {
+                calls.push(request.messages[0]!.content)
+                const text = JSON.stringify({ evidence: [
+                    { about: a, kind: 'preference', claim: '喜欢观星', direction: 'support', strength: 'stated', quote: '喜欢看星星' },
+                    { about: b, kind: 'preference', claim: '喜欢陶艺', direction: 'support', strength: 'stated', quote: '喜欢捏陶泥' },
+                    { about: b, kind: 'preference', claim: '喜欢观星', direction: 'support', strength: 'stated', quote: '喜欢看星星' },
+                ] })
+                return { text, provider: this.name, model: this.model, usage: null, latencyMs: 0 }
+            },
+        }
+        const options = { dbPath, social: true, socialExtractor: extractor, decision: () => 'silent' }
+        const t = setup(options)
+        const scope = `onebot:group:${GROUP}`
+        await t.report.listen()
+        try {
+            await t.post(100, 20002, '我喜欢看星星')
+            await t.post(100, 20002, '我喜欢看星星')
+            await t.post(101, 20003, '我喜欢捏陶泥')
+            await t.post(102, 20002, '今晚晴天')
+            await t.post(103, 20003, '今天在捏杯子')
+            await t.settle()
+            assert.equal(t.sent.length, 0)
+            assert.equal(calls.length, 1)
+            assert.equal(calls[0]!.split('喜欢看星星').length - 1, 1)
+            const group = t.runtime.runtimeManager.groupSocialRuntime(scope)!
+            assert.deepEqual(group.social!.view(a, 0).model.map(h => h.claim), ['喜欢观星'])
+            assert.deepEqual(group.social!.view(b, 0).model.map(h => h.claim), ['喜欢陶艺'])
+            await t.post(104, 20003, '你觉得呢', true)
+            await t.settle()
+            assert.equal(calls.length, 2)
+            assert.ok(!calls[1]!.includes('喜欢看星星'))
+            assert.ok(t.chatRequests.length, JSON.stringify(t.sent))
+            assert.match(t.chatRequests.at(-1)!, /喜欢观星/)
+            assert.match(t.chatRequests.at(-1)!, /喜欢陶艺/)
+            assert.match(t.chatRequests.at(-1)!, /本轮发言人（数据）/)
+            assert.ok(t.chatRequests.at(-1)!.includes(b))
+            await t.post(105, 20003, '在另一个群找你', true, GROUP + 1)
+            await t.settle()
+            assert.ok(!t.chatRequests.at(-1)!.includes('喜欢观星'))
+            const id = t.runtime.identityService.instanceFor('onebot', anonymizeUserId('20003'))!
+            assert.equal(t.runtime.runtimeManager.get(id).workspace.extensionState(SOCIAL_STATE_KEY), null)
+        } finally {
+            await t.report.close()
+            await t.runtime.close()
+        }
+        const reopened = setup(options)
+        try {
+            assert.deepEqual(reopened.runtime.runtimeManager.groupSocialRuntime(scope)!.social!.view(a, 0).model.map(h => h.claim), ['喜欢观星'])
+        } finally { await reopened.runtime.close() }
+    })
+
+    it('answers an open invitation at normal willingness, without sending the internal monologue', async () => {
+        const thinker: LLMProvider = {
+            name: 'group-thinker', model: 'fixture',
+            async complete() {
+                const text = JSON.stringify({ turn: 'open_floor', decision: 'silent', meantConf: 0.9,
+                    meant: '在向全群征集建议', innerOS: '这句内心独白只应出现在思考记录' })
+                return { text, provider: this.name, model: this.model, usage: null, latencyMs: 0 }
+            },
+        }
+        const t = setup({ thinker, listen: { speakThreshold: 0.6 } })
+        await t.report.listen()
+        try {
+            await t.post(903, 20002, '大家有什么适合下雨天的活动推荐吗')
+            await t.settle()
+            assert.equal(t.sent.length, 1)
+            assert.equal(t.sent[0]!.groupId, String(GROUP))
+            assert.ok(!t.chatRequests[0]!.includes('这句内心独白'))
+            assert.ok(!t.sent[0]!.text.includes('这句内心独白'))
+        } finally {
+            await t.report.close()
+            t.runtime.close()
+        }
+    })
+
   it('learns only from confirmed voluntary topic replies, and retains evidence on restart and catalog edits', async () => {
       const dbPath = join(freshDir(), 'topic-history.db')
       const opts = { dbPath, interestId: 1, listen: { interestWeights: { 'AI 绘画': 0.8 } } }

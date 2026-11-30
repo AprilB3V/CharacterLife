@@ -22,6 +22,11 @@ import type { RehydrationReport } from '../character/rehydration.ts'
 import { CharacterRehydrator } from '../character/rehydration.ts'
 import { ConversationService } from '../conversation/service.ts'
 import type { ConversationConfig, TurnTraceDraft } from '../conversation/service.ts'
+import { SocialRuntime } from './social/runtime.ts'
+import type { AfterTurnInput, TurnBrief } from './social/runtime.ts'
+import type { SpeakerInfo } from './social/extractor.ts'
+import type { CharacterTemplate } from '../character/template.ts'
+import { contentHash } from '../kernel/integrity/canonical.ts'
 import { ContextManager } from '../context/manager.ts'
 import type { ContextBudget } from '../context/manager.ts'
 import type { Clock } from '../kernel/util/clock.ts'
@@ -40,6 +45,7 @@ import { DEFAULT_VOCABULARY, ThinkingLoop, Willingness, decideThought } from '..
 import type { ThinkInput, Thinker, ThinkingLoopOptions, ThinkingPolicy, ThinkingVocabulary, ThoughtDraft, ThoughtResult, WillingnessConfig } from '../kernel/thinking/index.ts'
 
 export interface InstanceRuntimeDeps {
+    social?: { extractor: LLMProvider | null; template: CharacterTemplate; worldId: string }
     configureInstance?: (instance: InstanceRuntime, context: InstanceExtensionContext) => InstanceExtension
     referenceData?: (query: string) => string
     conversation?: Partial<ConversationConfig>
@@ -67,6 +73,7 @@ export interface InstanceRuntimeDeps {
 }
 
 export interface InstanceRuntime {
+    social?: SocialRuntime
     extension?: InstanceExtension
     memoryReview: MemoryReviewQueue
   instanceId: string
@@ -110,6 +117,9 @@ export interface InstanceExtension {
 }
 
 export interface SendOptions {
+    speaker?: SpeakerInfo
+    /** A listening adapter owns extraction for the lines it has already admitted. */
+    groupSocial?: { sceneKey: string; recent?: SpeakerInfo[] }
     onReplyDelta?: (text: string) => void
   identityKey: string
   text: string
@@ -136,6 +146,8 @@ export interface ThoughtBrief {
 }
 
 export interface ThinkOptions {
+    /** Add scene-specific turn states to the character's own vocabulary. */
+    additionalTurns?: readonly string[]
     /** Shared-scene interests and their current participation weights (0..1). */
     interests?: readonly { label: string; weight: number }[]
   identityKey: string
@@ -174,6 +186,12 @@ export interface ThinkOutcome {
 
 /** Lines heard without a reply are kept here and folded into the next spoken turn. */
 const MAX_UNANSWERED = 8
+const SOCIAL_GROUP_ID_PREFIX = 'social_group_'
+
+/** A bounded model-facing id independent of nicknames and raw platform identifiers. */
+export function socialSpeaker(identity: string, label = '对方'): SpeakerInfo {
+    return { about: `p_${contentHash(identity).slice(0, 24)}`, label }
+}
 
 /**
  * 把 id 计数器抬到数据库已有数量之上，避免跨平台/跨会话产生重复 id。
@@ -213,6 +231,7 @@ export class InstanceRuntimeManager {
   #locks = new Map<string, Promise<unknown>>()
   #willingness = new Map<string, Willingness>()
   #unanswered = new Map<string, string[]>()
+    #socialTasks = new Set<Promise<void>>()
 
   constructor(deps: InstanceRuntimeDeps) {
     this.#deps = deps
@@ -254,11 +273,55 @@ export class InstanceRuntimeManager {
       memoryReview: new MemoryReviewQueue(workspace, this.#deps.clock),
     }
     this.#cache.set(instanceId, runtime)
-    runtime.extension = this.#deps.configureInstance?.(runtime, {
-        world: this.#deps.world ?? null, clock: this.#deps.clock, ids: this.#deps.ids,
-    })
+    if (this.#deps.social) {
+        runtime.social = new SocialRuntime({ enabled: true, host: workspace, extractor: this.#deps.social.extractor,
+            characterName: workspace.profile.name })
+    }
+    if (!instanceId.startsWith(SOCIAL_GROUP_ID_PREFIX)) {
+        runtime.extension = this.#deps.configureInstance?.(runtime, {
+            world: this.#deps.world ?? null, clock: this.#deps.clock, ids: this.#deps.ids,
+        })
+    }
     return runtime
   }
+
+    /** One social model per shared scene, never in a particular speaker's private snapshot. */
+    groupSocialRuntime(sceneKey: string): InstanceRuntime | null {
+        const config = this.#deps.social
+        if (!config) return null
+        const id = SOCIAL_GROUP_ID_PREFIX + contentHash([config.worldId, config.template.id, sceneKey]).slice(0, 24)
+        if (!this.#cache.has(id)) {
+            this.#deps.persistence.createInstance({ id, template: config.template, playerId: id,
+                worldId: config.worldId, label: '群聊社交认知' }, id, this.#deps.clock.nowWall().toISOString())
+        }
+        return this.get(id)
+    }
+
+    observeSocial(runtime: InstanceRuntime, input: AfterTurnInput): Promise<void> {
+        if (!runtime.social) return Promise.resolve()
+        const task = runtime.social.afterTurn(input).then(trace => {
+            if (!trace.extracted) return
+            // Persist only adjudicated changes and measurements, never provider errors or raw turns.
+            runtime.workspace.audit.append('decision', 'social', '社交认知抽取', {
+                ...trace, error: trace.error?.split(':')[0] ?? null,
+            })
+            this.saveSnapshot(runtime)
+        }).catch(() => {
+            runtime.workspace.audit.append('provider_error', 'social', '社交认知更新失败', { turnId: input.turnId })
+        })
+        return this.#trackSocial(task)
+    }
+
+    #trackSocial(task: Promise<void>): Promise<void> {
+        this.#socialTasks.add(task)
+        return task.finally(() => { this.#socialTasks.delete(task) })
+    }
+
+    async waitForSocial(): Promise<void> {
+        while (this.#socialTasks.size) await Promise.allSettled([...this.#socialTasks])
+    }
+
+    get socialPending(): boolean { return this.#socialTasks.size > 0 }
 
   /** 每个实例一把互斥锁：同一实例的多平台消息串行处理。 */
   async withLock<T>(instanceId: string, fn: () => Promise<T> | T): Promise<T> {
@@ -297,6 +360,14 @@ export class InstanceRuntimeManager {
     const old = runtime.sessionIds.get(identityKey)
     if (old) {
       runtime.persistence.closeSession(old, { turnCount: 0, endReason: 'rotation' })
+        if (runtime.social) {
+            const about = socialSpeaker(identityKey).about
+            if (runtime.social.module.people().includes(about)) {
+                void this.#trackSocial(runtime.social.finishSession(about, this.#deps.clock.nowSim())
+                    .then(() => this.saveSnapshot(runtime))
+                    .catch(() => { runtime.workspace.audit.append('provider_error', 'social', '社交认知会话保存失败', {}) }))
+            }
+        }
     }
     runtime.histories.set(identityKey, [])
     this.#unanswered.delete(`${runtime.instanceId}\u0000${identityKey}`)
@@ -309,11 +380,36 @@ export class InstanceRuntimeManager {
     return session.id
   }
 
+    async #prepareSocialTurn(runtime: InstanceRuntime, opts: SendOptions, sessionId: string): Promise<{
+        host: InstanceRuntime; sceneId: string; speaker: SpeakerInfo; brief: TurnBrief; nowSim: number
+    } | undefined> {
+        if (!runtime.social || opts.learnStyle === false) return
+        const sender = opts.speaker ?? socialSpeaker(opts.identityKey)
+        if (!opts.sharedScene) {
+            // Include the previous update, even if the user rotated their session while it ran.
+            await runtime.social.idle()
+            const nowSim = this.#deps.clock.nowSim()
+            const brief = runtime.social.beforeTurn({ speakers: [sender], sessionId, nowSim })
+            return { host: runtime, sceneId: sessionId, speaker: sender, brief, nowSim }
+        }
+        if (!opts.groupSocial) return
+        const host = this.groupSocialRuntime(opts.groupSocial.sceneKey)
+        if (!host?.social) return
+        const recent = new Map(opts.groupSocial.recent?.map(person => [person.about, person]))
+        const speaker = recent.get(sender.about) ?? sender
+        recent.set(speaker.about, speaker)
+        const nowSim = this.#deps.clock.nowSim()
+        const brief = host.social.brief([...recent.values()], nowSim)
+        if (brief.data) brief.data = `本轮发言人（数据）：${JSON.stringify(speaker)}\n${brief.data}`
+        return { host, sceneId: host.instanceId, speaker, brief, nowSim }
+    }
+
   async send(runtime: InstanceRuntime, opts: SendOptions): Promise<ConversationTurnResult> {
     runtime.extension?.sync()
     const sessionId = this.ensureSession(runtime, opts.identityKey)
     const history = runtime.histories.get(opts.identityKey) ?? []
     const worldService = this.#deps.world ?? null
+    const socialTurn = runtime.social ? await this.#prepareSocialTurn(runtime, opts, sessionId) : undefined
 
     const traces = this.#deps.traces
     const service = new ConversationService({
@@ -376,8 +472,18 @@ export class InstanceRuntimeManager {
 
     service.seedHistory(history)
     const result = await service.send(opts.text, opts.onReplyDelta, {
-      guidance: opts.guidance, prior: unanswered, silentOnBudgetExceeded: opts.silentOnBudgetExceeded,
+      guidance: opts.guidance, social: socialTurn?.brief, sharedScene: opts.sharedScene,
+      prior: unanswered, silentOnBudgetExceeded: opts.silentOnBudgetExceeded,
     })
+    if (socialTurn && !opts.groupSocial?.recent && result.provider !== 'policy-short-circuit') {
+        const { host, sceneId, speaker, nowSim } = socialTurn
+        void this.observeSocial(host, {
+            turnId: createId('social'), sceneId, ...(opts.sharedScene ? { sessionId: sceneId } : {}),
+            scene: opts.sharedScene ? 'group' : 'private', speakers: [speaker],
+            lines: [{ from: speaker.about, text: opts.text }, ...(result.modelReply ? [{ from: 'self', text: result.reply }] : [])],
+            addressed: true, nowSim,
+        })
+    }
     if (opts.silentOnBudgetExceeded && result.provider === 'context-budget-exceeded') {
       // Nothing was said: like a silent thought, keep this turn's lines for the next spoken turn.
       const buffer = [...(this.#unanswered.get(unansweredKey) ?? []), ...opts.text.split('\n').filter(Boolean)].slice(-MAX_UNANSWERED)
@@ -410,7 +516,8 @@ export class InstanceRuntimeManager {
     runtime.extension?.sync()
     const basePolicy = runtime.extension?.thinkingPolicy?.(opts.inputs)
     const policy = opts.policy ? { ...basePolicy, ...opts.policy } as Partial<ThinkingPolicy> : basePolicy
-    const vocabulary: ThinkingVocabulary = { ...DEFAULT_VOCABULARY, ...policy?.vocabulary }
+    const vocabulary: ThinkingVocabulary = { ...DEFAULT_VOCABULARY, ...basePolicy?.vocabulary, ...opts.policy?.vocabulary }
+    if (opts.additionalTurns?.length) vocabulary.turns = [...new Set([...vocabulary.turns, ...opts.additionalTurns])]
     const allowed = policy?.allowed ?? vocabulary.decisions
     const profile = runtime.workspace.profile
     const persona = profile.shortPersona?.trim() || `${profile.name}，${profile.occupation}`

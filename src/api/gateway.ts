@@ -24,6 +24,8 @@ import type {
 import type { PlatformStore } from '../persistence/platform-store.ts'
 import type { IdentityService } from '../identity/identity-service.ts'
 import type { InstanceRuntime, InstanceRuntimeManager } from '../runtime/instance-runtime.ts'
+import { socialSpeaker } from '../runtime/instance-runtime.ts'
+import type { SpeakerInfo } from '../runtime/social/extractor.ts'
 import type { Clock } from '../kernel/util/clock.ts'
 import { handleCommand, isSupportedCommand } from './commands.ts'
 import { BUDGET_GUIDANCE, CONDUCT_RULE, ConductGroups } from '../kernel/conduct/index.ts'
@@ -209,6 +211,8 @@ export class MessageGateway {
       learnStyle?: boolean
       /** Recent lines of the shared scene (group transcript), injected as data. */
       sceneData?: string[]
+      /** Recent public speakers from the listener, which already owns extraction for this message. */
+      socialSpeakers?: SpeakerInfo[]
     } = {},
   ): Promise<InboundOutcome> {
     const { platformStore, identityService, runtimeManager, clock } = this.#opts
@@ -352,16 +356,22 @@ export class MessageGateway {
           ...(decision?.responseBudget ? [BUDGET_GUIDANCE[decision.responseBudget]] : []),
           ...(adapter.replyFormatGuidance?.() ?? []),
       ]
+        const attachmentData = message.attachmentData ?? await adapter.readAttachments?.(message) ?? []
+        const sceneData = [...(options.sceneData ?? []), ...attachmentData]
       const result = await runtimeManager.send(runtime, {
         onReplyDelta,
         identityKey: thread,
+        ...(runtime.social ? { speaker: socialSpeaker(key, message.identity.displayName),
+            ...(isSharedScene(message.scene) && message.sceneId ? { groupSocial: {
+                sceneKey: `${message.platform}:${message.scene}:${message.sceneId}`, recent: options.socialSpeakers,
+            } } : {}) } : {}),
         text: message.text,
         notices: [...extraNotices, ...notices],
         ...(guidance.length ? { guidance } : {}),
         ...(options.thoughtData?.length ? { thoughtData: options.thoughtData } : {}),
         ...(options.silentOnBudgetExceeded ? { silentOnBudgetExceeded: true } : {}),
         ...(options.learnStyle === false ? { learnStyle: false } : {}),
-        ...(options.sceneData?.length ? { sceneData: options.sceneData } : {}),
+        ...(sceneData.length ? { sceneData } : {}),
         ...(message.scene === 'group' || message.scene === 'guild' ? { sharedScene: true } : {}),
       })
       runtimeManager.saveSnapshot(runtime)

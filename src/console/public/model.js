@@ -25,6 +25,7 @@ function draftBody(draft) {
         ...(draft.id ? { id: draft.id } : {}), preset: draft.preset, label: draft.label, baseUrl: draft.baseUrl, model: draft.model,
         ...(draft.keyMode === 'input' && draft.apiKey ? { apiKey: draft.apiKey } : {}),
         ...(draft.keyMode === 'env' && draft.apiKeyEnv ? { apiKeyEnv: draft.apiKeyEnv } : {}),
+        keyMode: draft.keyMode,
         ...(draft.reasoning ? { reasoning: draft.reasoning } : {}),
         ...(draft.timeoutMs ? { timeoutMs: Number(draft.timeoutMs) } : {}),
     }
@@ -78,9 +79,9 @@ function modelForm(info, draft) {
     const datalist = el('datalist', { id: 'model-options' }, modelState.models.map(id => el('option', { value: id })))
     const modelInput = bind(el('input', { list: 'model-options', placeholder: preset.model || '点右侧按钮获取，或手动填写' }), draft, 'model')
     const keyMode = el('select', { 'aria-label': 'Key 来源' }, [
-        el('option', { value: 'input', text: '直接填写（保存在本机）' }),
+        el('option', { value: 'input', text: info.dpapi ? '直接填写（Windows DPAPI 加密）' : '直接填写（仅测试）' }),
         el('option', { value: 'env', text: '读取环境变量（不落盘）' }),
-        ...(preset.keyOptional ? [el('option', { value: 'none', text: '不需要 Key' })] : []),
+        ...(preset.keyOptional || preset.id === 'custom' ? [el('option', { value: 'none', text: '本机模型无需 Key' })] : []),
     ])
     keyMode.value = draft.keyMode
     keyMode.addEventListener('change', () => { draft.keyMode = keyMode.value; rerenderModel() })
@@ -89,7 +90,7 @@ function modelForm(info, draft) {
         ? bind(el('input', { type: 'password', autocomplete: 'new-password',
             placeholder: editing?.keyHint ? `留空沿用 ${editing.keyHint}` : preset.keyEnv ? `留空则尝试环境变量 ${preset.keyEnv}` : 'sk-…' }), draft, 'apiKey')
         : draft.keyMode === 'env' ? bind(el('input', { placeholder: preset.keyEnv || 'MY_API_KEY' }), draft, 'apiKeyEnv') : null
-    const reasoning = el('select', {}, [['', '自动（按模型的已验证默认值）'], ['default', '不发送推理字段'], ['disabled', '关闭思考 disabled'], ['low', '低 low'], ['minimal', '最低 minimal']]
+    const reasoning = el('select', {}, [['', '自动（按模型的已验证默认值）'], ['default', '不发送推理字段'], ['disabled', '关闭思考 disabled'], ['none', '关闭推理 none'], ['low', '低 low'], ['minimal', '最低 minimal']]
         .map(([value, text]) => el('option', { value, text })))
     reasoning.value = draft.reasoning
     reasoning.addEventListener('change', () => { draft.reasoning = reasoning.value })
@@ -102,6 +103,12 @@ function modelForm(info, draft) {
         try { modelState.result = { ok: true, ...(await fn()) } }
         catch (error) { modelState.result = { ok: false, message: error.message } }
         rerenderModel()
+    }
+    const save = async activate => {
+        const saved = await post('/model/profiles', { ...draftBody(draft), activate })
+        draft.id = saved.id
+        draft.apiKey = ''
+        return saved
     }
     return el('div', { class: 'model-form' }, [
         el('h3', { text: '1 · 选厂商' }),
@@ -117,7 +124,7 @@ function modelForm(info, draft) {
                 }) })])),
             labeled('Key 来源', keyMode),
             keyInput ? labeled(draft.keyMode === 'env' ? '环境变量名' : 'API Key', keyInput,
-                draft.keyMode === 'env' ? '服务进程启动时的环境变量；Key 不会写入配置文件' : '只发给本机后台，保存后页面不再显示') : null,
+                draft.keyMode === 'env' ? '配置文件只保存变量名' : info.dpapi ? '使用当前 Windows 账号加密保存' : '此系统保存连接时请使用环境变量') : null,
             preset.keyUrl ? el('p', { class: 'form-tip' }, [el('a', { href: preset.keyUrl, target: '_blank', rel: 'noopener noreferrer', text: `没有 Key？去 ${preset.label} 申请 ↗` })]) : null,
             labeled('显示名称', bind(el('input', { placeholder: `${preset.label} · ${draft.model || '模型'}` }), draft, 'label')),
         ]),
@@ -131,8 +138,8 @@ function modelForm(info, draft) {
                 const r = await post('/model/test', draftBody(draft))
                 return { message: `连接成功 · ${r.model} · ${r.latencyMs} ms${r.reply ? ` · 回复「${r.reply}」` : ''}` }
             }) }),
-            el('button', { type: 'button', text: '仅保存', onclick: () => call('保存', () => post('/model/profiles', draftBody(draft)).then(r => { modelState.draft.id = r.id; return r })) }),
-            el('button', { type: 'button', class: 'primary', text: '保存并启用', onclick: () => call('保存并启用', () => post('/model/profiles', { ...draftBody(draft), activate: true }).then(r => { modelState.draft.id = r.id; return r })) }),
+            el('button', { type: 'button', text: '仅保存', onclick: () => call('保存', () => save(false)) }),
+            el('button', { type: 'button', class: 'primary', text: '保存并启用', onclick: () => call('保存并启用', () => save(true)) }),
             draft.id ? el('button', { type: 'button', class: 'ghost', text: '新建另一个', onclick: () => { modelState.draft = blankDraft(preset); modelState.result = null; rerenderModel() } }) : null,
         ]),
         result ? (result.pending ? busy(result.label) : el('p', { class: `result ${result.ok ? 'ok' : 'error'}`, text: result.message ?? '完成' })) : null,
@@ -141,13 +148,13 @@ function modelForm(info, draft) {
 
 function profileList(info) {
     const rows = info.profiles.map(profile => {
-        const active = info.active === profile.id
+        const active = info.current.source === `console:${profile.id}`
         return el('li', { class: `profile ${active ? 'active' : ''}` }, [
             el('div', { class: 'profile-main' }, [
                 el('b', { text: profile.label }),
                 active ? el('span', { class: 'chip good', text: '使用中' }) : null,
                 el('div', { class: 'muted small', text: `${profile.model} · ${profile.baseUrl}` }),
-                el('div', { class: 'small' }, [el('span', { class: `chip ${profile.keySource === 'missing' ? 'bad' : ''}`, text: `${KEY_SOURCE[profile.keySource]}${profile.keyHint ? ` ${profile.keyHint}` : ''}${profile.apiKeyEnv ? `（${profile.apiKeyEnv}）` : ''}` })]),
+                el('div', { class: 'small' }, [el('span', { class: `chip ${profile.keySource === 'missing' ? 'bad' : ''}`, text: `${profile.keyProtected ? 'DPAPI 已加密' : KEY_SOURCE[profile.keySource]}${profile.keyHint ? ` ${profile.keyHint}` : ''}${profile.apiKeyEnv ? `（${profile.apiKeyEnv}）` : ''}` })]),
             ]),
             el('div', { class: 'profile-actions' }, [
                 active ? null : el('button', { type: 'button', class: 'small primary', text: '启用', onclick: () => run('切换模型', () => post(`/model/profiles/${encodeURIComponent(profile.id)}/activate`, {})) }),
@@ -170,6 +177,7 @@ function viewModel(info) {
             card('正在使用', [
                 el('div', { class: `now ${c.mock ? 'mock' : ''}` }, [el('b', { text: c.mock ? '模拟回复（未接模型）' : c.model }), el('span', { text: c.mock ? '选一家厂商接入真实模型' : c.name })]),
                 kv([['来源', c.note], ...Object.entries(c.settings ?? {}).map(([key, value]) => [key, value])]),
+                info.startupWarning ? el('p', { class: 'result error', text: info.startupWarning }) : null,
                 info.active && !info.locked ? el('button', { type: 'button', class: 'small ghost', text: '改用环境变量配置',
                     onclick: () => run('改用环境变量', () => post('/model/use-env', {})) }) : null,
                 info.locked ? el('p', { class: 'muted', text: '本进程的模型由代码注入（测试 / 演示），后台不能切换。' }) : null,

@@ -56,6 +56,8 @@ export interface NormalizedMessage {
   /** 场景对应的频道/群 id（c2c 为空） */
   sceneId: string | null
   text: string
+    /** Observations of this message's attachments, carried as untrusted scene data. */
+    attachmentData?: string[]
   /** 平台时间戳（毫秒） */
   timestamp: number
   /** 回复目标：适配器自己解释的不透明字符串 */
@@ -121,6 +123,8 @@ export interface PlatformAdapter {
    * 返回 null 表示「不是需要处理的消息事件」；抛 InboundParseError 表示格式非法。
    */
   parseInbound(raw: unknown): NormalizedMessage | null
+    /** Resolve admitted attachments without storing media in the transcript. */
+    readAttachments?(message: NormalizedMessage): Promise<string[]>
   /** 发送一条消息；失败必须返回结构化错误，不能抛到引擎里 */
   send(message: OutboundMessage): Promise<MessageDeliveryResult>
   /** Fixed rules on how a reply is delivered (e.g. one message per line), for the reply model; no user text. */
