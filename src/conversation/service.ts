@@ -34,6 +34,7 @@ import { estimateTokens } from '../context/tokens.ts'
 import type { Clock } from '../kernel/util/clock.ts'
 import type { IdFactory } from '../kernel/util/ids.ts'
 import type { CharacterWorkspace } from '../runtime/workspace.ts'
+import { renderSelfEntries } from '../kernel/semantics/self-evolution.ts'
 import { analyzeMessage } from '../runtime/signals.ts'
 import { capText } from '../runtime/trace.ts'
 import type { TraceMemoryRef, TurnTrace } from '../runtime/trace.ts'
@@ -424,7 +425,8 @@ export class ConversationService {
         : ''
     const referenceData = this.#referenceData?.(`${userText}\n${observationData}`) ?? ''
     const worldReference = worldPrompt ? renderWorldPromptSection(worldPrompt, 'reference') : ''
-    const contextUserText = [userText, observationData, worldReference, referenceData, this.#contextData?.()].filter(Boolean).join('\n\n')
+    const learnedSelf = renderSelfEntries(this.#workspace.self.evolution?.entries() ?? [])
+    const contextUserText = [userText, observationData, worldReference, referenceData, this.#contextData?.(), learnedSelf].filter(Boolean).join('\n\n')
 
     // 有 ContextManager 时走预算化组装；否则退回 V0.1 的固定轮数拼装（向后兼容）。
     let messages: LLMMessage[]

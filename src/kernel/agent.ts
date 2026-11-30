@@ -39,6 +39,7 @@ import type { MemoryWriteInput } from './memory/store.ts'
 import { applyProposal, canonicalizeProposal, createInitialDynamicState, createInitialRelationship } from './state.ts'
 import { semanticOf } from './semantics/index.ts'
 import { SelfSlot } from './semantics/self.ts'
+import { SelfEvolution } from './semantics/self-evolution.ts'
 import { SituationStore } from './semantics/situation.ts'
 import { ObservationLog } from './semantics/observation.ts'
 import { MotivationSlot } from './semantics/motivation.ts'
@@ -122,6 +123,7 @@ export class AgentCore {
     this.self = new SelfSlot(
       () => this.memory.getProfile(),
       () => this.memory.getDynamicState(),
+      opts.integrity ? new SelfEvolution(opts.integrity, this.policy, opts.profile.id, () => this.clock.nowSim()) : null,
     )
     this.situation = new SituationStore()
     this.observation = new ObservationLog({ max: opts.observationMax })

@@ -29,6 +29,7 @@ import type { DriveReading } from '../semantics/drives.ts'
 import { initDriveProposals, interventionProposal } from '../semantics/drives.ts'
 import type { Mind, MindDecision, MindInput, MindMemory, MindRecentOutcome } from './mind.ts'
 import { actionKey } from './mind.ts'
+import type { SelfTopic } from '../semantics/self-evolution.ts'
 import type { WakeDecision, WakerConfig } from './waker.ts'
 import type { Agenda, AgendaActionView, AgendaChange, AgendaOpResult } from '../semantics/agenda.ts'
 import { decideWake } from './waker.ts'
@@ -100,6 +101,8 @@ export interface AutonomyRunnerOptions {
   names?: Readonly<Record<string, string>>
   /** The character's four-quadrant to-do list (optional; without it prompts are unchanged) */
   agenda?: Agenda
+  /** Opt in with the world's vocabulary of evidence-backed Self attributes. */
+  selfTopics?: readonly SelfTopic[]
 }
 
 const OUTCOME_TEXT: Record<string, string> = {
@@ -125,6 +128,11 @@ export class AutonomyRunner {
 
   constructor(opts: AutonomyRunnerOptions) {
     this.#o = opts
+    if (opts.selfTopics) {
+        const evolution = opts.agent.self.evolution
+        if (!evolution) throw new Error('Self evolution requires an integrity Ledger')
+        evolution.configure(opts.instanceId, opts.selfTopics, opts.agent.profile)
+    }
     // Affordance：世界渠道 = 服务端动作清单，按角色的处境信念标出「此地可做」
     opts.agent.affordance.register('world', () => {
       const here = new Set(opts.agent.situation.current().affords)
@@ -276,6 +284,8 @@ export class AutonomyRunner {
     this.#pendingSalient = []
 
     const input = this.#buildInput(now, drives, wake)
+    const offered = o.selfTopics ? o.agent.self.evolution?.opportunity() : null
+    if (offered) input.selfOpportunity = structuredClone(offered)
     const decision = await o.mind.decide(input)
     // K4：模型原始输出完整入账（复现 = 依据账本重放，而不是重新生成）
     if (decision.raw && o.agent.integrity) {
@@ -286,6 +296,10 @@ export class AutonomyRunner {
         text: decision.raw.text,
         usage: decision.usage,
       })
+    }
+
+    if (offered && !decision.error) {
+        o.agent.self.evolution!.reflect(RUNTIME_ACTOR, offered, decision.selfProposal ?? null)
     }
 
     // Agenda ops first (an add cannot be the target of `for` in the same wake: ids are not known yet).
@@ -352,6 +366,7 @@ export class AutonomyRunner {
     if (!result.ok) return { ok: false, code: result.code, reasons: result.reasons }
     // K2：登记意图（以世界动作 id 为引用键）；它只能被世界权威的一条事实结算
     o.agent.integrity?.intent(o.agent.id, result.action.actionId, {
+      ...(o.selfTopics ? { source: 'autonomy', instanceId: o.instanceId } : {}),
       verb: spec.verb,
       target: spec.target,
       reason: spec.reason,
@@ -400,7 +415,9 @@ export class AutonomyRunner {
         ageMinutes: Math.max(0, Math.round((now - r.entry.createdAtSim) / 60_000)),
       }))
 
+    const learnedSelf = o.agent.self.evolution?.entries() ?? []
     return {
+      ...(learnedSelf.length ? { learnedSelf } : {}),
       nowSim: now,
       clock: this.#clock(),
       self: {
