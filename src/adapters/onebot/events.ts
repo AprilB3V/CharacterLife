@@ -27,6 +27,11 @@ export interface OneBotParseOptions {
   groupMentionOnly?: boolean
   /** 群聊里 `/<命令>` 是否无需 @ 也能触发（默认 true） */
   allowGroupCommands?: boolean
+  /**
+   * Keep every group message (default false). Messages that do not @ the bot are returned with
+   * `raw.mentioned = false` so a group listener can hear them; replying stays its decision.
+   */
+  groupListen?: boolean
   /** 是否把 QQ 号哈希成假名（默认 true）。false = 数据库里存真实 QQ 号 */
   anonymizeUserIds?: boolean
   /** 是否把昵称/群名片带进 displayName（默认 false，只要展示用） */
@@ -298,7 +303,10 @@ export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}, co
         namedSelf: !mentionedOther && addressedByName(text, conduct.selfName),
     } : undefined
 
-    if (scene === 'group' && !mentionedSelf && (conduct || opts.groupMentionOnly !== false)) {
+    // Listening keeps all group chat; an un-@ command stays off when group commands are disabled.
+    if (scene === 'group' && opts.groupListen === true) {
+        if (!mentionedSelf && opts.allowGroupCommands === false && isCommandText(text)) return null
+    } else if (scene === 'group' && !mentionedSelf && (conduct || opts.groupMentionOnly !== false)) {
         const eligible = isCommandText(text) ? opts.allowGroupCommands !== false : addressing?.quotedSelf || addressing?.namedSelf
         if (!eligible) return null
     }
@@ -333,6 +341,7 @@ export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}, co
       // 只留审计需要的最小集：不保留原始 message / sender 全量（可能含 QQ 号、群名片）
       selfId,
       groupId: sceneId,
+      mentioned: mentionedSelf,
     },
   }
 }

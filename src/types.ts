@@ -100,6 +100,8 @@ export interface ChatMessage {
 }
 
 export interface ConversationTurnResult {
+    /** True when the delivered text came from the provider rather than a runtime fallback. */
+    modelReply?: boolean
   reply: string
   decision: BehaviorDecision
   appliedProposals: StateProposal[]

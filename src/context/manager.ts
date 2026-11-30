@@ -14,7 +14,7 @@
 
 import type { LLMMessage, MemoryEntry } from '../types.ts'
 import { estimateTokens, truncateToTokens } from './tokens.ts'
-import { renderMemoryData } from '../conversation/context.ts'
+import { historyRendererFor, renderMemoryData } from '../conversation/context.ts'
 
 export type DegradationLevel =
   | 'none'
@@ -64,6 +64,8 @@ export interface ContextPlanInput {
   history: LLMMessage[]
   userText: string
   nowSim: number
+  /** Optional per-message rendering of kept history; counted in the token estimate. Digests use the raw text. */
+  renderHistory?: (m: LLMMessage) => LLMMessage
 }
 
 export interface ContextPlan {
@@ -129,8 +131,10 @@ export class ContextManager {
     let userText = input.userText
     let userHeader = '【用户这条消息】'
 
+    const renderHistory = input.renderHistory ?? historyRendererFor(input.protectedSystem)
     const build = (): { messages: LLMMessage[]; tokens: number; historyTokens: number; memoryTokens: number; userTokens: number } => {
-      const recent = turns.slice(turns.length - keptTurns).flatMap((t) => t.messages)
+      const kept = turns.slice(turns.length - keptTurns).flatMap((t) => t.messages)
+      const recent = renderHistory ? kept.map(renderHistory) : kept
       const memoryBlock = renderMemoryData(memories, input.nowSim, input.fuzzyIds)
       const userContent = `${memoryBlock}\n\n${userHeader}\n${userText}`
       const messages: LLMMessage[] = []

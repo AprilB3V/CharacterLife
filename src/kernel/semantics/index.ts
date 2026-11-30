@@ -69,6 +69,7 @@ export function semanticOf(target: ProposalTarget, path: string): Ownership | nu
 }
 
 export * from './self.ts'
+export * from './self-evolution.ts'
 export * from './situation.ts'
 export * from './observation.ts'
 export * from './motivation.ts'

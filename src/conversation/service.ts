@@ -34,6 +34,7 @@ import { estimateTokens } from '../context/tokens.ts'
 import type { Clock } from '../kernel/util/clock.ts'
 import type { IdFactory } from '../kernel/util/ids.ts'
 import type { CharacterWorkspace } from '../runtime/workspace.ts'
+import { renderSelfEntries } from '../kernel/semantics/self-evolution.ts'
 import { analyzeMessage } from '../runtime/signals.ts'
 import { capText } from '../runtime/trace.ts'
 import type { TraceMemoryRef, TurnTrace } from '../runtime/trace.ts'
@@ -424,7 +425,8 @@ export class ConversationService {
         : ''
     const referenceData = this.#referenceData?.(`${userText}\n${observationData}`) ?? ''
     const worldReference = worldPrompt ? renderWorldPromptSection(worldPrompt, 'reference') : ''
-    const contextUserText = [userText, observationData, worldReference, referenceData, this.#contextData?.()].filter(Boolean).join('\n\n')
+    const learnedSelf = renderSelfEntries(this.#workspace.self.evolution?.entries() ?? [])
+    const contextUserText = [userText, observationData, worldReference, referenceData, this.#contextData?.(), learnedSelf].filter(Boolean).join('\n\n')
 
     // 有 ContextManager 时走预算化组装；否则退回 V0.1 的固定轮数拼装（向后兼容）。
     let messages: LLMMessage[]
@@ -516,6 +518,7 @@ export class ConversationService {
 
     const started = Date.now()
     let reply: string
+    let modelReply = false
     let provider = this.#provider.name
     let model = this.#provider.model
     let parsedProposals: StateProposal[] = []
@@ -580,6 +583,7 @@ export class ConversationService {
 
       parseError = parsed.error
       reply = parsed.fallbackText
+      modelReply = reply.trim().length > 0
       // Memory curve: a memory counts as recalled once the model answered with it in view
       // (Codex review 2026-11-19: not before the call, not on provider errors or broken output).
       if (curve && parsed.envelope) this.#workspace.memory.markRecalled(promptMemoryIds, nowSim, curve)
@@ -594,6 +598,7 @@ export class ConversationService {
           reasoningChars: response.reasoningChars ?? 0,
         })
         reply = BROKEN_ENVELOPE_FALLBACK
+        modelReply = false
         if (trace) trace.fallback = 'broken_envelope'
       }
       if (parsed.envelope) {
@@ -638,6 +643,7 @@ export class ConversationService {
         message: (err as Error).message,
       })
       reply = '我这边网好像有点飘，刚才那句没接上。你再说一次？'
+      modelReply = false
       if (trace) {
         trace.fallback = 'provider_error'
         trace.error = err instanceof Error ? err.message : String(err)
@@ -746,6 +752,7 @@ export class ConversationService {
       reply,
       decision,
       appliedProposals: outcome.applied,
+      modelReply,
       rejectedProposals: outcome.rejected,
       retrievedMemoryIds: recalledIds,
       provider,

@@ -504,11 +504,12 @@ export class CharacterWorkspace extends AgentCore implements SnapshotSection {
       this.declareUserBoundary(userText, signals.declaredBoundary)
     }
 
-    if (signals.promiseText && !this.motivation.commitments().some(item => item.owner === 'user' && item.sourceRef === turnId)) {
-      const dueAtSim = parseDueAtSim(userText, now) ?? now + parseDueOffsetDays(userText) * DAY
+    const promiseText = signals.promiseText
+    if (promiseText && !this.motivation.commitments().some(item => item.owner === 'user' && item.sourceRef === turnId)) {
+      const dueAtSim = parseDueAtSim(promiseText, now) ?? now + parseDueOffsetDays(promiseText) * DAY
       const promise: TrackedPromise = {
         id: this.ids.next('prom'),
-        text: userText,
+        text: promiseText,
         madeAtSim: now,
         dueAtSim,
         status: 'open',

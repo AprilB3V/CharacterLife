@@ -39,6 +39,7 @@ export type InboundStatus =
   | 'delivery_failed'
 
 export interface InboundOutcome {
+    modelReply?: boolean
   status: InboundStatus
   platform: string
   platformMessageId: string | null
@@ -206,6 +207,8 @@ export class MessageGateway {
       silentOnBudgetExceeded?: boolean
       /** False when the text is not the person's own words (e.g. event-only thinking turns). */
       learnStyle?: boolean
+      /** Recent lines of the shared scene (group transcript), injected as data. */
+      sceneData?: string[]
     } = {},
   ): Promise<InboundOutcome> {
     const { platformStore, identityService, runtimeManager, clock } = this.#opts
@@ -344,18 +347,21 @@ export class MessageGateway {
       }
 
       // 4.3 调角色引擎
-      const guidance = decision?.responseBudget
-          ? [...(options.guidance ?? []), BUDGET_GUIDANCE[decision.responseBudget]]
-          : options.guidance
+      const guidance = [
+          ...(options.guidance ?? []),
+          ...(decision?.responseBudget ? [BUDGET_GUIDANCE[decision.responseBudget]] : []),
+          ...(adapter.replyFormatGuidance?.() ?? []),
+      ]
       const result = await runtimeManager.send(runtime, {
         onReplyDelta,
         identityKey: thread,
         text: message.text,
         notices: [...extraNotices, ...notices],
-        ...(guidance?.length ? { guidance } : {}),
+        ...(guidance.length ? { guidance } : {}),
         ...(options.thoughtData?.length ? { thoughtData: options.thoughtData } : {}),
         ...(options.silentOnBudgetExceeded ? { silentOnBudgetExceeded: true } : {}),
         ...(options.learnStyle === false ? { learnStyle: false } : {}),
+        ...(options.sceneData?.length ? { sceneData: options.sceneData } : {}),
         ...(message.scene === 'group' || message.scene === 'guild' ? { sharedScene: true } : {}),
       })
       runtimeManager.saveSnapshot(runtime)
@@ -372,6 +378,7 @@ export class MessageGateway {
       }
       return {
         reply: result.reply,
+        modelReply: result.modelReply,
         sessionId,
         delivery,
         status: 'replied' as InboundStatus,
@@ -392,6 +399,7 @@ export class MessageGateway {
       instanceId,
       sessionId: outcome.sessionId,
       reply: outcome.reply,
+      ...(outcome.modelReply ? { modelReply: true } : {}),
       delivery: outcome.delivery,
       reason: outcome.delivery?.error?.code ?? null,
       usage: outcome.usage ?? null,

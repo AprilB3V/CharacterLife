@@ -18,6 +18,7 @@ import type { DriveReading } from '../semantics/drives.ts'
 import type { Situation } from '../semantics/situation.ts'
 import type { WakeReason } from './waker.ts'
 import type { AgendaOp, AgendaView } from '../semantics/agenda.ts'
+import type { SelfOpportunity, SelfProposal, SelfView } from '../semantics/self-evolution.ts'
 
 export interface MindOption {
   verb: string
@@ -50,6 +51,8 @@ export interface MindRecentOutcome {
 
 /** 六类语义的一次快照。 */
 export interface MindInput {
+    learnedSelf?: SelfView[]
+    selfOpportunity?: SelfOpportunity
   nowSim: number
   /** 人类可读时刻，例如 Day1 13:05 */
   clock: string
@@ -82,6 +85,7 @@ export interface MindAction {
 }
 
 export interface MindDecision {
+    selfProposal?: unknown
   action: MindAction | null
   /** 一句内心独白（只进日志，不写记忆，避免未经证实的自述污染长期记忆） */
   thought: string
@@ -150,6 +154,17 @@ export class RuleMind implements Mind {
       input.recentOutcomes.filter((o) => o.status !== 'succeeded').slice(-2).map((o) => actionKey(o.verb, o.target)),
     )
     const rationale: string[] = []
+    const offer = input.selfOpportunity
+    let selfProposal: SelfProposal | undefined
+    if (offer) {
+        const establishedInterest = input.learnedSelf?.some(e => e.key === offer.key && e.layer === 'interest' && e.status === 'established')
+        const layer = offer.trigger === 'periodic' || establishedInterest ? 'selfBelief' : 'interest'
+        const successes = offer.evidence.filter(e => e.result === 'succeeded').length
+        selfProposal = {
+            layer, key: offer.key, direction: successes > offer.evidence.length / 2 ? 1 : -1,
+            evidenceRefs: offer.evidence.map(e => e.eventId), reason: '回顾这项自主活动的世界回执',
+        }
+    }
 
     const goals: string[] = []
     let motive = '日常'
@@ -164,7 +179,8 @@ export class RuleMind implements Mind {
     } else {
       rationale.push('看不到驱力（对照组），按日常行事')
     }
-    goals.push(...this.#config.routine)
+    const learned = input.learnedSelf?.filter(e => e.layer === 'interest' && here.has(e.key)) ?? []
+    goals.push(...learned.map(e => e.key), ...this.#config.routine)
 
     for (const goal of goals) {
       const step = this.#plan(goal, here, sit.location, sit.inventory, recentlyFailed, 0)
@@ -172,6 +188,7 @@ export class RuleMind implements Mind {
       const [verb, target] = parseKey(step.key)
       rationale.push(step.why)
       return {
+        ...(selfProposal ? { selfProposal } : {}),
         action: { verb, target, reason: `${motive} → ${goal}：${step.why}`, expectation: null },
         thought: `${motive}，打算${step.key === goal ? '' : '先'}${step.key}`,
         rationale,
@@ -182,7 +199,7 @@ export class RuleMind implements Mind {
       }
     }
     rationale.push('没有可执行的计划，原地待着')
-    return { action: null, thought: '没什么要做的', rationale, provider: 'rule', usage: null, latencyMs: 0, error: null }
+    return { ...(selfProposal ? { selfProposal } : {}), action: null, thought: '没什么要做的', rationale, provider: 'rule', usage: null, latencyMs: 0, error: null }
   }
 
   #plan(

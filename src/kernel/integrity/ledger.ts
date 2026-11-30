@@ -104,6 +104,12 @@ export function verifyChain(
 }
 
 export class Ledger {
+  #validOnRestore = true
+
+  get validOnRestore(): boolean {
+    return this.#validOnRestore
+  }
+
   #records: LedgerRecord[] = []
   #contents = new Map<number, unknown>()
   #sink: LedgerSink | null = null
@@ -122,6 +128,7 @@ export class Ledger {
   ): { ledger: Ledger; verification: LedgerVerification } {
     const ledger = new Ledger({ clock: opts.clock })
     const verification = verifyChain(records, contents)
+    ledger.#validOnRestore = verification.ok
     ledger.#records = records.map((r) => ({ ...r }))
     ledger.#contents = new Map([...contents].map(([k, v]) => [k, structuredClone(v)]))
     ledger.#sink = opts.sink ?? null
@@ -153,9 +160,9 @@ export class Ledger {
       prevHash: this.#records[this.#records.length - 1]?.hash ?? ZERO_HASH,
     }
     const record: LedgerRecord = { ...partial, hash: recordHash(partial) }
+    this.#sink?.onAppend({ ...record }, structuredClone(content))
     this.#records.push(record)
     this.#contents.set(record.seq, content)
-    this.#sink?.onAppend({ ...record }, structuredClone(content))
     return { ...record }
   }
 

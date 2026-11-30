@@ -76,6 +76,10 @@ export {
   DeepSeekProvider,
   ProviderError,
   hasDeepSeekCredentials,
+  isLocalBaseUrl,
+  OpenAICompatibleProvider,
+  hasModelConfig,
+  modelConfigFromEnv,
   deepSeekConfigFromEnv,
 } from './conversation/providers/deepseek.ts'
 export type { DeepSeekProviderOptions } from './conversation/providers/deepseek.ts'
@@ -111,6 +115,26 @@ export type {
   TemplateInput,
   TemplateVersionCheck,
 } from './character/template.ts'
+
+/* Character packs (data-only, shareable; docs/CHARACTER_PACK.md) */
+export {
+  loadCharacterPack,
+  validatePackManifest,
+  templateFromManifest,
+  packModelId,
+  packTemplateId,
+  parsePackDuration,
+  formatPackDuration,
+  CharacterPackError,
+  PACK_FORMAT,
+} from './character/pack.ts'
+export type { CharacterPackManifest, LoadedCharacterPack, PackAuthor, PackEvent, PackIssue } from './character/pack.ts'
+export { scanCharacterPacks, saveCharacterPack, upgradeInstancesToTemplate } from './character/pack-library.ts'
+export type { PackScan, SavePackResult, TemplateUpgrade } from './character/pack-library.ts'
+export { blankPack, draftFromDescription, mergeDraft, packIdFromName, guessLanguage, DraftError } from './character/pack-draft.ts'
+export type { DraftLanguage, PackDraft } from './character/pack-draft.ts'
+export { importCharacterCard, readCharacterCard, packFromCard, CardError } from './character/st-card.ts'
+export type { CharacterCard, CardImport } from './character/st-card.ts'
 
 /* Instance / Session */
 export { createInstanceRecord, createSessionRecord } from './character/instance.ts'
@@ -251,6 +275,26 @@ export {
   SillyTavernRequestError,
 } from './adapters/sillytavern/openai.ts'
 export type { OpenAIChatRequest, OpenAIChatMessage, TextExtraction } from './adapters/sillytavern/openai.ts'
+export {
+  parseCharacterCard,
+  parseLorebook,
+  cardToTemplate,
+  createLorebookRetriever,
+  importSillyTavern,
+  readPngTextChunks,
+  expandMacros,
+  CardImportError,
+} from './adapters/sillytavern/card-import.ts'
+export type {
+  StCard,
+  Lorebook,
+  LorebookEntry,
+  CardToTemplateOptions,
+  CardImportResult,
+  LorebookRetrieverOptions,
+  ImportStOptions,
+  ImportStResult,
+} from './adapters/sillytavern/card-import.ts'
 
 /* Identity / 绑定 */
 export { IdentityService, hashCode } from './identity/identity-service.ts'
