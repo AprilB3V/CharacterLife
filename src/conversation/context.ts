@@ -53,8 +53,10 @@ export interface SystemPromptInput {
   world?: WorldPromptContext
 }
 
-const OUTPUT_PROTOCOL_BODY = `【输出协议】
-只输出一个 JSON 对象，不要输出 Markdown 代码块或额外解释：
+const ENVELOPE_PROTOCOL_HEADER = `【输出协议】
+只输出一个 JSON 对象，不要输出 Markdown 代码块或额外解释：`
+
+const OUTPUT_PROTOCOL_BODY = `${ENVELOPE_PROTOCOL_HEADER}
 {
   "reply": "你以角色身份说出的中文回复（自然口语，不要解释规则）",
   "proposals": [
@@ -215,16 +217,35 @@ export interface ContextInput {
   /** 保留多少轮历史（1 = 一问一答） */
   historyTurns: number
   fuzzyIds?: ReadonlySet<string>
+    /** Override the history format selected by the system prompt's reply protocol. */
+    renderHistory?: (m: LLMMessage) => LLMMessage
+}
+
+/**
+ * Render a stored assistant reply in the envelope form the model must answer in.
+ * Stored history is plain text. DeepSeek can return whitespace on later JSON-mode
+ * turns when earlier assistant messages use that plain format (CL-002).
+ */
+export function envelopeHistoryMessage(m: LLMMessage): LLMMessage {
+    if (m.role !== 'assistant') return m
+    return { ...m, content: JSON.stringify({ reply: m.content, proposals: [], memoryWrites: [] }) }
+}
+
+/** Both built-in chat protocols share this header. Custom prompts keep their own history format. */
+export function historyRendererFor(system: string): ((message: LLMMessage) => LLMMessage) | undefined {
+    return system.includes(ENVELOPE_PROTOCOL_HEADER) ? envelopeHistoryMessage : undefined
 }
 
 /** 组装最终发给 Provider 的消息列表。 */
 export function buildMessages(input: ContextInput): LLMMessage[] {
-  const keep = Math.max(0, input.historyTurns * 2)
-  const history = input.history.slice(-keep)
-  return [
-    ...history,
-    { role: 'user', content: `${renderMemoryData(input.memories, input.nowSim, input.fuzzyIds)}\n\n【用户这条消息】\n${input.userText}` },
-  ]
+    const keep = Math.max(0, input.historyTurns * 2)
+    const sliced = keep > 0 ? input.history.slice(-keep) : []
+    const renderHistory = input.renderHistory ?? historyRendererFor(input.system)
+    const history = renderHistory ? sliced.map(renderHistory) : sliced
+    return [
+        ...history,
+        { role: 'user', content: `${renderMemoryData(input.memories, input.nowSim, input.fuzzyIds)}\n\n【用户这条消息】\n${input.userText}` },
+    ]
 }
 
 /** 要求模型把「决策」当作行为约束；这里给出一段简短的权限说明。 */
