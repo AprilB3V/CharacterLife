@@ -14,6 +14,8 @@
  * - 适配器只做「翻译 + 传输」，不做身份判定、不写库、不决定人格。
  */
 
+import type { Addressing } from '../kernel/conduct/index.ts'
+
 /** 支持的场景类型；不同平台共享同一套语义。 */
 export type SceneKind = 'c2c' | 'group' | 'guild' | 'dm' | 'local'
 
@@ -62,6 +64,8 @@ export interface NormalizedMessage {
   replyTarget: string
   /** 被回复/引用的消息 id（如果有） */
   replyToMessageId: string | null
+    /** Addressing signals verified by the adapter before a chat turn is admitted. */
+    addressing?: Addressing
   /** 信任级别：外站输入永远是 untrusted */
   trust: 'untrusted'
   /** 原始事件（不含密钥），便于审计与调试 */

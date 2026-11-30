@@ -56,6 +56,12 @@ function publicStage(stage: string): string {
   return map[stage] ?? stage
 }
 
+const SUPPORTED_COMMANDS = new Set(['/help', '/status', '/newsession', '/memory', '/forget', '/quiet', '/bind', '/unbind'])
+
+export function isSupportedCommand(input: string): boolean {
+    return SUPPORTED_COMMANDS.has(input.trim().split(/\s+/, 1)[0]!.toLowerCase())
+}
+
 export function handleCommand(input: string, ctx: CommandContext): CommandResult {
   const text = input.trim()
   if (!text.startsWith('/')) return { handled: false, text: '' }

@@ -53,7 +53,7 @@ function fakeThinker(decision: () => string, turn = 'done', interestId?: number)
 }
 
 function setup(opts: { decision?: () => string; listen?: GroupListenOptions; thinker?: LLMProvider | null; turn?: string;
-    interestId?: number; dbPath?: string; failChat?: boolean; social?: boolean; socialExtractor?: LLMProvider } = {}) {
+    interestId?: number; dbPath?: string; failChat?: boolean; social?: boolean; socialExtractor?: LLMProvider; conduct?: boolean } = {}) {
   const chatRequests: string[] = []
   const mock = new MockProvider({ mode: 'in-character' })
   const chat: LLMProvider = {
@@ -76,8 +76,9 @@ function setup(opts: { decision?: () => string; listen?: GroupListenOptions; thi
     thinkProvider: opts.thinker === undefined ? thinker.provider : opts.thinker,
     clock: new ManualClock(0),
     onebot: { baseUrl: 'http://127.0.0.1:1', parse },
+    ...(opts.conduct ? { conduct: true } : {}),
   })
-  runtime.gateway.registerAdapter(new OneBotAdapter({ client, parse }))
+  runtime.gateway.registerAdapter(new OneBotAdapter({ client, parse, ...(opts.conduct ? { conductName: runtime.template.profile.name } : {}) }))
   Object.assign(runtime, { onebotAdapter: runtime.gateway.adapter('onebot') })
   const report = createOneBotReportServer({
     runtime, port: 0, logger: () => {}, replyWait: null,
@@ -394,6 +395,20 @@ describe('OneBot · group listening', () => {
       assert.equal(t.sent.length, 1, 'only the direct reply')
       assert.equal(t.thinkPrompts.length, 0, 'the overheard pass was dropped')
       assert.match(t.chatRequests[0]!, /我昨天把伞落在车上了/)
+    } finally {
+      await t.report.close()
+      t.runtime.close()
+    }
+  })
+
+  it('with Conduct, naming the character is answered directly instead of being overheard', async () => {
+    const t = setup({ conduct: true, decision: () => 'silent', listen: { wait: { minMs: 40, maxMs: 40 }, cooldownMs: 0, speakThreshold: 0 } })
+    await t.report.listen()
+    try {
+      await t.post(1, 20002, `${t.runtime.template.profile.name}，你觉得呢`)
+      await t.settle()
+      assert.equal(t.sent.length, 1, 'answered like an @-mention')
+      assert.equal(t.thinkPrompts.length, 0, 'not handed to the overheard pass')
     } finally {
       await t.report.close()
       t.runtime.close()

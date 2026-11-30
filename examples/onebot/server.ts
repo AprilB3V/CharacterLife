@@ -34,7 +34,8 @@
  *   ONEBOT_REPLY_WAIT_MS       回复前等待期，期间补充的消息并进同一轮（默认 3000-5000；0 关闭）
  *   ONEBOT_SPLIT_REPLIES       回复按行拆成多条发送、去掉句尾句号（默认 true）
  *   ONEBOT_CONVERSATION_STYLE  学习对方的说话方式与发送节奏，作为资料给回复模型（默认 true）
- *   CHARACTERLIFE_CHARACTER_MODULE 可选：角色模块路径（导出 profile / voice），不填用默认角色沈知微
+ *   CHARACTERLIFE_CHARACTER_PACK   可选：角色包目录（docs/CHARACTER_PACK.md），不填用默认角色沈知微
+ *   CHARACTERLIFE_CHARACTER_MODULE 可选：角色模块路径（导出 profile / voice），与角色包二选一
  *   CHARACTERLIFE_DB / CHARACTERLIFE_WORLD / DEEPSEEK_API_KEY 同其他入口
  *
  * 运行：
@@ -46,7 +47,7 @@
 import { loadEnvConfig, assembleRuntime } from '../../src/api/runtime-factory.ts'
 import { bootConsole } from '../console-boot.ts'
 import { createOneBotReportServer } from '../../src/adapters/onebot/report-server.ts'
-import { loadCharacterModule } from '../character-module.ts'
+import { loadCharacterFromEnv, prepareCharacterDatabase } from '../character-module.ts'
 
 const env = loadEnvConfig()
 if (!env.onebot) {
@@ -57,7 +58,7 @@ if (!env.onebot) {
 }
 
 const cfg = env.onebot
-const template = await loadCharacterModule(process.env.CHARACTERLIFE_CHARACTER_MODULE)
+const { template } = await loadCharacterFromEnv()
 const conversationStyle = process.env.ONEBOT_CONVERSATION_STYLE?.trim().toLowerCase() !== 'false'
 const runtime = assembleRuntime({
   dbPath: env.dbPath,
@@ -75,6 +76,14 @@ const runtime = assembleRuntime({
     ...(cfg.maxParts !== undefined ? { maxParts: cfg.maxParts } : {}),
   },
 })
+
+const prepared = prepareCharacterDatabase(runtime, env.dbPath)
+for (const u of prepared.upgrades) console.log(`角色已更新：${u.instanceId} v${u.from} → v${u.to}（记忆保留）`)
+if (prepared.problem) {
+  console.error(`❌ ${prepared.problem}`)
+  runtime.close()
+  process.exit(2)
+}
 
 const handle = createOneBotReportServer({
   runtime,
@@ -99,9 +108,11 @@ if (handle.groupListener && runtime.thinkProvider) {
     const { topics, learning } = handle.groupListener.interestPolicy
     console.log(`群聊兴趣加权：${topics} 项，Self 检定账本${learning ? '已接入' : '未启用'}`)
 }
+const conductOn = !!runtime.describe().adapters.onebot?.conduct
 console.log(`群聊策略：${gl
   ? `旁听全部消息并自主决定是否接话（${gl.groups?.length ? `群 ${gl.groups.length} 个` : '所有群'}，冷却 ${Math.round((gl.cooldownMs ?? 0) / 1000)}s，每小时最多 ${gl.maxPerHour} 句，阈值 ${gl.speakThreshold}；思考模型：${runtime.thinkProvider ? runtime.thinkProvider.model : '无，只记上下文'}）`
-  : cfg.parse.groupMentionOnly === false ? '每条消息都回应（慎用）' : '仅被 @ 或 /指令时回应'}`)
+  : conductOn ? 'Conduct 已开启，识别 @、直接点名和本群引用，按群节奏回应'
+  : cfg.parse.groupMentionOnly === false ? '每条消息都回应（慎用）' : '仅被 @ 或 /指令时回应'}${gl && conductOn ? '；Conduct 已开启（点名、引用按直接对话处理）' : ''}`)
 console.log(`隐私：${cfg.parse.anonymizeUserIds === false ? '⚠ 直接存 QQ 号' : 'QQ 号哈希为假名后落库'}`)
 console.log(`上报签名：${cfg.secret ? '已启用' : '⚠ 未配置 secret（任何本机进程都能伪造消息）'}`)
 const ownerConsole = await bootConsole(runtime)

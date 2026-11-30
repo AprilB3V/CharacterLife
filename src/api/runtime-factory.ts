@@ -85,6 +85,8 @@ export interface RuntimeConfig {
     social?: boolean
     /** Defaults to the thinking model, then the chat model. Null permits rendering only. */
     socialExtractor?: LLMProvider | null
+    /** Enable rule-based OneBot chat decisions. Defaults to CHARACTERLIFE_CONDUCT=1. */
+    conduct?: boolean
     configureInstance?: InstanceRuntimeDeps['configureInstance']
     /** Deployment-specific knowledge retrieval; absent deployments keep existing behavior. */
     referenceData?: (query: string) => string
@@ -350,6 +352,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
     ?? (config.thinkWithChat ? provider : null)
   const template = config.template ?? defaultTemplate()
   const social = config.social ?? socialEnabledFromEnv()
+  const conduct = config.conduct ?? (process.env.CHARACTERLIFE_CONDUCT === '1')
   const tracesPerInstance = config.tracesPerInstance ?? 100
   const traces = tracesPerInstance > 0 ? new TraceStore({ perInstance: tracesPerInstance }) : null
   const thinkMaxTokens = config.thinkMaxTokens ?? thinkMaxTokensFromEnv()
@@ -413,6 +416,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
   })
 
   const gateway = new MessageGateway({
+    conduct,
     platformStore,
     identityService,
     runtimeManager,
@@ -445,6 +449,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
       accessToken: config.onebot.accessToken ?? null,
     })
     onebotAdapter = new OneBotAdapter({
+      ...(conduct ? { conductName: template.profile.name } : {}),
       client: onebotClient,
         visionProvider: config.onebot.vision === false ? undefined : provider,
       capabilities: config.onebot.proactive === false ? { proactive: false } : { proactive: true },
@@ -491,7 +496,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
       sillytavern: { enabled: true },
       ...(config.qq ? { qq: { appId: config.qq.appId, appSecret: 'set', proactive: config.qq.proactive === true } } : {}),
       ...(config.onebot ? { onebot: { baseUrl: redactUrl(config.onebot.baseUrl), accessToken: config.onebot.accessToken ? 'set' : 'none',
-        proactive: config.onebot.proactive !== false, splitReplies: config.onebot.splitReplies === true,
+        proactive: config.onebot.proactive !== false, splitReplies: config.onebot.splitReplies === true, conduct,
         parse: structuredClone(config.onebot.parse ?? {}) } } : {}),
       ...(config.telegram ? { telegram: { token: 'set', apiBase: redactUrl(config.telegram.apiBase ?? 'https://api.telegram.org'),
         proactive: config.telegram.proactive !== false, parse: structuredClone(config.telegram.parse ?? {}),

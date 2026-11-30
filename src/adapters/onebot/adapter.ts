@@ -24,12 +24,14 @@ import type {
 import { InboundParseError } from '../protocol.ts'
 import type { OneBotApiClient, OneBotResponse } from './api-client.ts'
 import type { LLMProvider } from '../../kernel/types.ts'
-import type { OneBotMessage, OneBotParseOptions } from './events.ts'
+import type { OneBotConductContext, OneBotMessage, OneBotParseOptions } from './events.ts'
 import { readGroupImages } from './vision.ts'
 import { decodeReplyTarget, parseOneBotEvent } from './events.ts'
 import { clampMaxParts, replyFormatGuidance, splitReply } from './split.ts'
 
 export interface OneBotAdapterOptions {
+    /** Enable Conduct addressing for the configured character. */
+    conductName?: string
   client: OneBotApiClient
     visionProvider?: LLMProvider
   /** 覆盖能力声明；默认值见 ONEBOT_DEFAULT_CAPABILITIES */
@@ -62,6 +64,7 @@ export const ONEBOT_DEFAULT_CAPABILITIES: PlatformCapabilities = {
 
 const CONCURRENT_IMAGE_READS = 3
 const QUEUED_IMAGE_READS = 8
+const MAX_SENT_GROUP_MESSAGES = 2048
 
 export class OneBotAdapter implements PlatformAdapter {
   readonly platform = 'onebot'
@@ -74,6 +77,8 @@ export class OneBotAdapter implements PlatformAdapter {
   #maxTextLength: number
   #autoEscape: boolean
   #parseOptions: OneBotParseOptions
+    #conduct?: OneBotConductContext
+    #sentGroupMessages = new Set<string>()
   #splitReplies: boolean
   #maxParts: number
   #typingMsPerChar: number
@@ -90,6 +95,12 @@ export class OneBotAdapter implements PlatformAdapter {
     this.#maxTextLength = opts.maxTextLength ?? 1500
     this.#autoEscape = true
     this.#parseOptions = { ...(opts.parse ?? {}) }
+    if (opts.conductName !== undefined) {
+        this.#conduct = {
+            selfName: opts.conductName,
+            wasSentToGroup: (groupId, id) => this.#sentGroupMessages.has(JSON.stringify([groupId, id])),
+        }
+    }
     this.#splitReplies = opts.splitReplies === true
     this.#maxParts = clampMaxParts(opts.maxParts)
     this.#typingMsPerChar = opts.typingMsPerChar ?? 120
@@ -98,7 +109,7 @@ export class OneBotAdapter implements PlatformAdapter {
   }
 
   parseInbound(raw: unknown): OneBotMessage | null {
-    return parseOneBotEvent(raw, this.#parseOptions)
+    return parseOneBotEvent(raw, this.#parseOptions, this.#conduct)
   }
 
     get visionModel(): string | null {
@@ -221,7 +232,10 @@ export class OneBotAdapter implements PlatformAdapter {
       try {
         response =
           target.scene === 'group'
-            ? await this.#client.sendGroup({ groupId: target.target, text: content, autoEscape: this.#autoEscape })
+            ? await this.#client.sendGroup({
+                groupId: target.target, text: content, autoEscape: this.#autoEscape,
+                replyToMessageId: this.#conduct && !message.proactive ? message.replyToMessageId : null,
+            })
             : await this.#client.sendPrivate({ userId: target.target, text: content, autoEscape: this.#autoEscape })
       } catch (err) {
         return finish({
@@ -237,6 +251,14 @@ export class OneBotAdapter implements PlatformAdapter {
         if (i === 0 || !last.error) return last
         return finish({ ...last, error: { ...last.error, retryable: false } })
       }
+        if (this.#conduct && target.scene === 'group' && last.platformMessageId) {
+            const key = JSON.stringify([target.target, last.platformMessageId])
+            this.#sentGroupMessages.delete(key)
+            this.#sentGroupMessages.add(key)
+            if (this.#sentGroupMessages.size > MAX_SENT_GROUP_MESSAGES) {
+                this.#sentGroupMessages.delete(this.#sentGroupMessages.values().next().value!)
+            }
+        }
     }
     return last!
   }
@@ -265,7 +287,8 @@ export class OneBotAdapter implements PlatformAdapter {
         error: { code: 'RATE_LIMITED', message: '网关限流（HTTP 429）', retryable: true },
       })
     }
-    if (response.status === 'ok' && response.retcode === 0) {
+    const httpOk = response.httpStatus >= 200 && response.httpStatus < 300
+    if (response.status === 'ok' && response.retcode === 0 && (!this.#conduct || httpOk)) {
       const id = response.data?.message_id
       return finish({
         ok: true,

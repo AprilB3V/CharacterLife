@@ -31,6 +31,43 @@ test('not a new promise: recall questions and past narration', () => {
     assert.equal(promise('下午我过来过一次，你不在'), null)
 })
 
+test('CL-003: tentative plans and habits do not signal a promise', () => {
+    for (const text of [
+        '周末可能去爬山',
+        '周末可能去爬个山，还没定。',
+        '也许周末我们一起去爬山。',
+        '如果有空，周末我们一起去爬山。',
+        '说好了，周末可能去爬山。',
+        '周末去爬山，还没决定。',
+        '周末喜欢去798逛逛。',
+    ]) {
+        const signals = analyzeMessage(text, shenZhiweiProfile)
+        assert.equal(signals.promiseText, null, text)
+        assert.ok(!signals.intents.includes('promise'), text)
+    }
+    assert.ok(promise('周末我们一起去爬山，不见不散！'))
+    assert.ok(promise('约好了明天去你喜欢的书店。'))
+})
+
+test('CL-003: only a confirmed plan creates a memory, reminder and deadline', async () => {
+    const { service, workspace } = createRig({ startSim: 10 * HOUR })
+    await service.send('周末可能去爬个山，还没定。')
+    assert.deepEqual(workspace.openPromises(), [])
+    assert.deepEqual(workspace.timeline.list(), [])
+    const promiseMemories = () => workspace.memory.list().filter(entry => entry.tags.includes('promise'))
+    assert.deepEqual(promiseMemories(), [])
+
+    await service.send('明天上午八点可能去爬山，但后天下午三点我去找你。')
+    const commitments = workspace.openPromises()
+    assert.equal(commitments.length, 1)
+    const appointment = commitments[0]!
+    assert.match(appointment.text, /后天下午三点我去找你/)
+    assert.doesNotMatch(appointment.text, /爬山/)
+    assert.equal(appointment.dueAtSim, 2 * DAY + 15 * HOUR)
+    assert.deepEqual(promiseMemories().map(entry => entry.content), [appointment.text])
+    assert.deepEqual(workspace.timeline.list().map(event => event.kind), ['reminder', 'consequence'])
+})
+
 test('parseDueAtSim: clock times, parts of day, day words', () => {
     const now = 10 * HOUR
     assert.equal(parseDueAtSim('今晚八点见', now), 20 * HOUR)

@@ -65,6 +65,39 @@ function isPlanAtTime(text: string): boolean {
   return !/(了|过)/.test(m[6]!.slice(0, 1)) && !/了\s*$/.test(m[6]!)
 }
 
+const POSSIBLE_PLAN = /可能|也许|或许|大概|说不[定准]|不一定|未必|如果|要是|有空的话/
+const UNDECIDED_PLAN = /(?:没(?:有)?|未)(?:定|确定|决定|想好)|不确定|看情况|到时(?:候)?再说/
+const HABITUAL_PLAN = /(?:喜欢|习惯|经常|通常|常常|总是|一般)(?:会|都|自己|一个人|一起)*(?:去|来|见|逛|找|陪)/
+const BARE_AGREEMENT = /^(?:那就|我们|就)?(?:说好了?|约好了?|说定了|一言为定|不见不散)[吧啊]?$/
+
+function hasPromiseCue(text: string): boolean {
+    return anyMatch(PROMISE_HINT, text) || isPlanAtTime(text)
+}
+
+function isNoncommittal(text: string): boolean {
+    return POSSIBLE_PLAN.test(text) || UNDECIDED_PLAN.test(text) || HABITUAL_PLAN.test(text)
+}
+
+function confirmedPromiseText(text: string): string | null {
+    if (!hasPromiseCue(text)) return null
+    if (!isNoncommittal(text)) return text
+
+    // A separate appointment can still be firm. Keep trailing reservations with the plan they qualify.
+    for (const sentence of text.split(/[。！？!?；;\n]+/)) {
+        const clauses = sentence.split(/[，,]/).map(clause => clause.trim())
+        const confirmed = clauses.find((clause, index) => {
+            const previous = clauses[index - 1] ?? ''
+            const next = clauses[index + 1] ?? ''
+            const conditional = /如果|要是|(?:的话|可能|也许|或许)$/.test(previous) && !/^(?:但|不过)/.test(clause)
+            const deferred = UNDECIDED_PLAN.test(next) && !hasPromiseCue(next)
+            return !conditional && !deferred && !BARE_AGREEMENT.test(clause)
+                && !isNoncommittal(clause) && hasPromiseCue(clause)
+        })
+        if (confirmed) return confirmed
+    }
+    return null
+}
+
 const DISAGREE_HINT = [/(我不同意|我觉得不对|不认同|未必|但是我觉得|可是我觉得|我倒觉得)/]
 
 const ACCEPT_HINT = [/(你说得对|理解你|那就听你的|有道理|我想了想|是我考虑不周)/]
@@ -131,7 +164,6 @@ export function analyzeMessage(text: string, profile: CharacterProfile): Message
   if (anyMatch(BOUNDARY_NO_CONTACT, trimmed)) declaredBoundary = 'no_contact'
   else if (anyMatch(BOUNDARY_DND, trimmed)) declaredBoundary = 'do_not_disturb'
 
-  const rawPromise = anyMatch(PROMISE_HINT, trimmed) || isPlanAtTime(trimmed) ? trimmed : null
   // 「上次说好」「之前约定的」是在**引用过去**，不是现在做新约定。
   // 不加这条判断，每次回忆都会凭空生成一条新约定，状态会持续漂移。
   const isPastReference = /(上次|之前|那天|前几天|已经|昨天)[^。！\n]{0,8}(说好|约定|约好|答应|来过|见过)/.test(
@@ -142,7 +174,7 @@ export function analyzeMessage(text: string, profile: CharacterProfile): Message
   const isRecallQuestion =
     /(约定|约好|说好|说定|答应)/.test(trimmed) &&
     (/来着/.test(trimmed) || (/[?？吗]\s*$/.test(trimmed) && /(什么|啥|哪|是不是|还记得|记得)/.test(trimmed)))
-  const promiseText = isPastReference || isRecallQuestion ? null : rawPromise
+  const promiseText = isPastReference || isRecallQuestion ? null : confirmedPromiseText(trimmed)
   const disagrees = anyMatch(DISAGREE_HINT, trimmed)
   const agrees = anyMatch(ACCEPT_HINT, trimmed)
 
