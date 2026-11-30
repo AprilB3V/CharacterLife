@@ -69,6 +69,10 @@ This is research-grade software. The main open items:
 
 ## Quick start
 
+> **Using an AI agent?** Tell it: *"Install CharacterLife for me following docs/AGENT_INSTALL.md"*.
+> [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md) is a step-by-step script written for agents such as
+> dsh, Claude Code and Codex. It never asks you to paste an API key into the chat.
+
 You need **Node.js 22.6 or newer**. Running `npm install` is optional: it only installs TypeScript for
 `npm run typecheck`.
 
@@ -83,6 +87,16 @@ npm test            # 601 offline tests
 
 The demos print each decision and its reason, refused proposals, relationship changes and the tail
 of the audit log. Results are reproducible.
+
+### Run with Docker
+
+```bash
+cp .env.docker.example .env    # set CHARACTERLIFE_API_TOKEN, optionally a model
+docker compose up -d           # API on http://127.0.0.1:8787/v1, data in a named volume
+```
+
+[docs/DOCKER.md](docs/DOCKER.md) covers models (including Ollama on the host or in a container),
+Telegram, backups and security.
 
 ### Use a real model
 
@@ -107,12 +121,31 @@ One character keeps one identity, one relationship and one memory across platfor
 | Platform | Command | Guide |
 |---|---|---|
 | SillyTavern (OpenAI-compatible API) | `npm run st:server` | [docs/SILLYTAVERN_SETUP.md](docs/SILLYTAVERN_SETUP.md) |
+| dsh (DeepSeek Harness) web UI | `npm run dsh:install` once, then `npm run dsh:chat` | [docs/DSH.md](docs/DSH.md) |
 | Telegram (private chats) | `npm run telegram:server` (needs `TELEGRAM_BOT_TOKEN`) | `.env.example` |
 | QQ via OneBot 11 (NapCat, Lagrange…) | `npm run onebot:start` | [docs/ONEBOT_SETUP.md](docs/ONEBOT_SETUP.md) |
 | QQ official bot | `npm run qq:server` | [docs/QQ_SETUP.md](docs/QQ_SETUP.md) |
 
 Each platform also has an offline demo (`npm run st:demo`, `npm run onebot:demo`, `npm run qq:demo`)
 that uses the real event formats with a mock transport.
+
+### Bring your own character
+
+Make your own character in the browser: import a SillyTavern card (PNG or JSON), describe your OC in
+a few sentences and let your model draft it, or start blank.
+
+```bash
+npm run studio      # opens the character studio; saves to characters/<id>/
+npm run st:server   # every character in characters/ shows up in SillyTavern's model dropdown
+```
+
+The example character is Jingjing ([`characters/jingjing`](characters/jingjing/); English version
+[`characters/jingjing-en`](characters/jingjing-en/)), an AI whale who chats around the internet. Each character is a pack: a folder with a `character.json` holding persona, boundaries, the lines she
+opens conversations with, and events in her own life. Packs are plain data, so sharing one is safe.
+Edit a character after people have talked to her and existing conversations move to the new version,
+memories intact.
+
+The format, limits and versioning rules are in [docs/CHARACTER_PACK.md](docs/CHARACTER_PACK.md).
 
 ## What's inside
 
@@ -139,7 +172,12 @@ Docs marked 中文 are currently in Chinese only. English translations are on th
 
 | Doc | Topic |
 |---|---|
+| [AGENT_INSTALL.md](docs/AGENT_INSTALL.md) | Install script for AI agents (and patient humans) |
+| [DSH.md](docs/DSH.md) | Chatting with a character in the dsh web UI |
+| [TESTER_GUIDE.zh-CN.md](docs/TESTER_GUIDE.zh-CN.md) 中文 | Guide and feedback form for testers |
 | [MODELS.md](docs/MODELS.md) | Connecting models, reasoning settings, measured results |
+| [CHARACTER_PACK.md](docs/CHARACTER_PACK.md) | Character pack format: write and share your own character |
+| [DOCKER.md](docs/DOCKER.md) | Running with Docker and Docker Compose |
 | [KERNEL.md](docs/KERNEL.md) 中文 | Six-semantics kernel, ownership rules, autonomy loop |
 | [CONSTITUTION.md](docs/CONSTITUTION.md) 中文 | Integrity layer K1–K6 |
 | [AUTONOMY.md](docs/AUTONOMY.md) 中文 | Drives, wake-ups, minds, the E0 results |
@@ -154,6 +192,12 @@ The test character is Shen Zhiwei, a 27-year-old book restorer with clear bounda
 (`examples/characters/shen-zhiwei.ts`). Relationships don't grow from chatting a lot. They only change
 through recorded milestones, such as keeping or breaking a promise, so a hundred compliments change
 nothing but showing up when you said you would does.
+
+## Contributing
+
+Model reports, bug reports, English translations of the docs and new platform adapters are all
+welcome, in English or Chinese. See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup and ground rules,
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
 ## License
 
