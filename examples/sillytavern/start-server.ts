@@ -93,8 +93,8 @@ const telegram = env.telegram ? await bootTelegram(runtime, env.telegram) : null
 const ownerConsole = await bootConsole(runtime)
 
 process.on('SIGINT', () => {
-  void Promise.allSettled([api.close(), telegram?.stop(), ownerConsole?.close()]).finally(() => {
-    runtime.close()
+  void Promise.allSettled([api.close(), telegram?.stop(), ownerConsole?.close()]).finally(async () => {
+    await runtime.close()
     process.exit(0)
   })
 })

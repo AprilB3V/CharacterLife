@@ -49,7 +49,7 @@ const ownerConsole = await bootConsole(runtime)
 const shutdown = async (): Promise<void> => {
   console.log('\n正在等待在途消息处理完…')
   await Promise.allSettled([poller.stop(), ownerConsole?.close()])
-  runtime.close()
+  await runtime.close()
   process.exit(0)
 }
 process.on('SIGINT', () => void shutdown())

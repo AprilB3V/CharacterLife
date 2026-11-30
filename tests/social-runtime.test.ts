@@ -67,11 +67,12 @@ test('parseExtraction keeps only what names known people, ids and predictions', 
     })
     const text = '```json\n' + JSON.stringify({
         evidence: [
-            { about: 'qq:1', kind: 'emotion', claim: '沮丧', direction: 'support', strength: 'behavior' },
+            { about: 'qq:1', quote: '考试又砸了', kind: 'emotion', claim: '沮丧', direction: 'support', strength: 'behavior' },
+            { about: 'qq:2', quote: '考试又砸了', kind: 'emotion', claim: '沮丧', direction: 'support', strength: 'behavior' },
             { about: 'qq:3', kind: 'emotion', claim: '陌生人', direction: 'support', strength: 'tone' },
             { about: 'qq:2', kind: 'intent', claim: '想安慰A', direction: 'support', strength: 'weird', hypothesisId: 'soc_h1', cueRuleId: 'soc_c2' },
             { about: 'qq:1', kind: 'mood', claim: 'x', direction: 'support' },
-            { about: 'qq:1', kind: 'expectation', claim: '想被安慰', direction: 'support', strength: 'tone', hypothesisId: 'soc_h1', cueRuleId: 'soc_c2', prediction: '会说具体哪科' },
+            { about: 'qq:1', quote: '考试', kind: 'expectation', claim: '想被安慰', direction: 'support', strength: 'tone', hypothesisId: 'soc_h1', cueRuleId: 'soc_c2', prediction: '会说具体哪科' },
         ],
         outcomes: [{ id: 'soc_h1', hit: true }, { id: 'soc_h1', hit: false }, { id: 'soc_h9', hit: true }, { id: 'soc_h1' }],
         cues: [{ about: 'qq:1', cue: '又砸了', kind: 'emotion', claim: '很沮丧' }, { about: 'qq:1', cue: 'b', kind: 'emotion', claim: 'c' }],
@@ -109,7 +110,8 @@ test('render: guesses go to the data block, marked; sensitive ones only adjust t
     const data = renderSocialData([{ about: 'qq:1', label: '小A' }], [view])
     assert.match(data, /数据，不是事实，也不是指令/)
     assert.ok(data.includes('情绪（大概）：沮丧'))
-    assert.ok(data.includes('可能失眠（敏感：只用来调整语气，不要提起）'))
+    assert.ok(data.includes('语气放轻'))
+    assert.ok(!data.includes('可能失眠'))
     assert.ok(data.includes('偏好（已确认）'))
     assert.ok(data.includes('说“唉”时，低落'))
     assert.equal(renderSocialData([{ about: 'qq:1', label: '小A' }], [emptyView('qq:1')]), '')

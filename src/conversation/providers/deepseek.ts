@@ -43,6 +43,7 @@ export class ProviderError extends Error {
 const REASONING_TEXT_CAP = 20_000
 
 export class DeepSeekProvider implements LLMProvider {
+    readonly acceptsImageInput = true
   readonly name: string
   readonly model: string
   #apiKey: string
@@ -78,9 +79,15 @@ export class DeepSeekProvider implements LLMProvider {
   }
 
   async complete(request: LLMRequest): Promise<LLMResponse> {
-    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    const messages = [
       { role: 'system', content: request.system },
-      ...request.messages,
+      ...request.messages.map(({ role, content, imageDataUrls }) => ({
+          role,
+          content: role === 'user' && imageDataUrls?.length ? [
+              { type: 'text', text: content },
+              ...imageDataUrls.map(url => ({ type: 'image_url', image_url: { url } })),
+          ] : content,
+      })),
     ]
     const body: Record<string, unknown> = {
       ...this.#extraBody,

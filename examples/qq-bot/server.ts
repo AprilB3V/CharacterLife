@@ -105,8 +105,8 @@ server.listen(port, '127.0.0.1', () => {
   console.log('注意：腾讯要求回调地址可公网访问且配置 IP 白名单；本项目不代为部署。')
 })
 
-process.on('SIGINT', () => {
+process.on('SIGINT', async () => {
   server.close()
-  runtime.close()
+  await runtime.close()
   process.exit(0)
 })

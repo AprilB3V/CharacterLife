@@ -16,6 +16,7 @@ export const SOCIAL_GUIDANCE: readonly string[] = [
     '对对方的揣测只体现在回应的内容和语气里：不说“我感觉你……”“你是不是……”，不复述自己的判断，不说“我记住了”“我注意到了”。',
     '揣测不是事实，不要当事实说出口。',
     '只有猜错会明显伤到对方或误事、且不问就没法接话时，才可以在回应里顺带问一句，一轮最多一次。',
+    '对方纠正你时，直接按更正后的意思接话。例如对方说“其实是太累了”，可以回“那今晚早点歇着”。把记笔记、解释自己如何判断和下次会如何判断的句子留在回复之外。',
 ]
 
 const BAND: Record<HypothesisLine['band'], string> = { likely: '大概', maybe: '也许', unsure: '拿不准' }
@@ -24,9 +25,9 @@ const KIND: Record<HypothesisLine['kind'], string> = {
 }
 
 function hypothesisLine(h: HypothesisLine): string {
+    if (h.sensitive) return '- 语气放轻，给对方留余地。'
     const tag = h.status === 'confirmed' ? '已确认' : BAND[h.band]
-    const note = h.sensitive ? '（敏感：只用来调整语气，不要提起）' : ''
-    return `- ${KIND[h.kind]}（${tag}）：${h.claim}${note}`
+    return `- ${KIND[h.kind]}（${tag}）：${h.claim}`
 }
 
 export interface RenderSpeaker {

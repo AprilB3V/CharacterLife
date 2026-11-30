@@ -112,8 +112,10 @@ export function decideThought(draft: ThoughtDraft, ctx: DecideContext): ThoughtR
   // world (an NPC asking the shopkeeper) must not force her to answer.
   const heardSpeech = ctx.utterances > 0
   const askedMe = draft.turn === 'asking_me' && heardSpeech
-  const wants = draft.decision !== v.silent
-  const value = ctx.willingness.observe({ addressed: ctx.addressed, question: askedMe, events: ctx.events, utterances: ctx.utterances }, ctx.nowSim)
+  // A group may explicitly offer a turn to everyone. It still has to meet the group's threshold.
+  const openFloor = heardSpeech && v.turns.includes('open_floor') && draft.turn === 'open_floor'
+  const wants = draft.decision !== v.silent || openFloor
+  const value = ctx.willingness.observe({ addressed: ctx.addressed, question: askedMe || openFloor, events: ctx.events, utterances: ctx.utterances }, ctx.nowSim)
   const effective = Math.min(1, value + (wants ? ctx.willingness.config.thinkerWants : 0) + (ctx.interestBonus ?? 0))
   const result = (decision: string, ruling: string): ThoughtResult => ({ ...draft, decision, proposed: draft.decision, ruling, willingness: effective })
   const replyOr = (fallback: string) => allowed.has(v.reply) ? v.reply : fallback
@@ -137,6 +139,7 @@ export function decideThought(draft: ThoughtDraft, ctx: DecideContext): ThoughtR
     return result(v.silent, `willingness ${effective.toFixed(2)} below threshold ${ctx.speakThreshold.toFixed(2)}`)
   }
   if (unsure) return clarify()
+  if (openFloor && draft.decision === v.silent) return result(replyOr(v.silent), 'open floor with a contribution')
   const decision = allowed.has(draft.decision) ? draft.decision : replyOr(v.silent)
   return result(decision, decision === draft.decision ? 'willing and allowed' : `${draft.decision} not allowed now: ${decision}`)
 }

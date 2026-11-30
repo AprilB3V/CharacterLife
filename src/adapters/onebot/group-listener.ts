@@ -19,8 +19,12 @@ import type { RuntimeBundle } from '../../api/runtime-factory.ts'
 import type { InboundOutcome } from '../../api/gateway.ts'
 import { identityKey } from '../../api/gateway.ts'
 import { guidanceFor } from '../../api/think-guidance.ts'
+import { socialSpeaker } from '../../runtime/instance-runtime.ts'
+import type { SpeakerInfo } from '../../runtime/social/extractor.ts'
+import { DEFAULT_SOCIAL_CONFIG } from '../../kernel/social/hypotheses.ts'
 import type { NormalizedMessage, PlatformAdapter } from '../protocol.ts'
 import { createGroupInterests } from './group-interests.ts'
+import type { OneBotMessage } from './events.ts'
 
 export interface GroupListenOptions {
     interestWeights?: Readonly<Record<string, number>>
@@ -44,6 +48,9 @@ export interface GroupListenOptions {
 }
 
 export interface TranscriptLine {
+    imageDescription?: string
+    about?: string
+    atSim?: number
   id: string | null
   speaker: string
   text: string
@@ -55,15 +62,17 @@ export interface GroupListenerHandle {
   /** True when unprompted messages from this group are heard. */
   listensTo(groupId: string): boolean
   /** Add an admitted group message to the transcript. */
-  hear(message: NormalizedMessage): void
+    hear(message: OneBotMessage): void
   /** Queue an unprompted message for the debounced thinking pass. */
-  consider(message: NormalizedMessage): void
+    consider(message: OneBotMessage): void
+    waitForImages(groupId: string): Promise<void>
   /** Drop the pending unprompted batch (a direct reply is coming). */
   cancel(groupId: string): void
   /** Record what she said in the group (transcript, cooldown). */
   recordSelf(groupId: string, text: string): void
   /** Transcript lines as data, without the given message ids (they are the turn itself). */
   sceneData(groupId: string, excludeIds?: ReadonlySet<string>): string[]
+    socialSpeakers(groupId: string): SpeakerInfo[]
   transcript(groupId: string): readonly TranscriptLine[]
   /** Run pending batches now (shutdown). */
   flushAll(): Promise<void>
@@ -82,7 +91,7 @@ export interface GroupListenerDeps {
 }
 
 interface Batch {
-  messages: NormalizedMessage[]
+    messages: OneBotMessage[]
   firstAt: number
   timer: ReturnType<typeof setTimeout> | null
 }
@@ -93,10 +102,9 @@ const ALLOWED_DECISIONS = ['silent', 'reply', 'tease', 'advise'] as const
 /** Trusted situation for the thinker: fixed text only, never group content. */
 const GROUP_SITUATION = [
   '你在一个 QQ 群里旁听，群友之间在聊天，大多数消息不是对你说的。每条消息前面是发言人的称呼，“你”是你自己。',
-  '群里公开聊到感兴趣的话题时，你是可以自然加入的群友。按你有没有具体的一句想接来选 decision，没被点名也可以 reply。有人向大家提问且你知道答案时也可以接。',
-  '没有想补充的内容、遇到私人对话或对方还没说完就选 silent。开口频率和兴趣加权由运行时计算。',
-  '不要每条都接，不要复述别人的话，不要为了存在感插话，别人两个人聊得正热时别打断。你刚说过话就更要克制。',
-  'turn 只有在对方明确是在跟你说话时才是 asking_me。',
+  '你也是群友。群里向大家征求建议、分享见闻或接着你刚说的话聊，而你有一句具体的回答、经验或玩笑可以贡献时，turn 填 open_floor，decision 选相应的接话动作。没有 @ 也可以接。开口频率由运行时控制。',
+  '例如“大家有什么雨天活动推荐”而你有点子，用 open_floor。只是在心里感叹、别人正单独交谈、话还没说完或你没有内容可加时，用普通 turn 和 silent。',
+  '只有明确来问你本人时才用 asking_me。innerOS 留作内心独白，群消息另行生成。',
 ].join('\n')
 
 /** Trusted guidance for an unprompted line (decision words come from the vocabulary). */
@@ -133,6 +141,10 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
       reason => log({ level: 'warn', kind: 'listen/group/self', reason })) : null
 
   const transcripts = new Map<string, TranscriptLine[]>()
+    const pendingImages = new WeakMap<TranscriptLine, Promise<void>>()
+    const socialEnabled = runtime.describe().social
+    const sampled = new WeakSet<TranscriptLine>()
+    const extracting = new Map<string, { addressed: boolean }>()
   const batches = new Map<string, Batch>()
   const busy = new Set<string>()
   const lastSelfAt = new Map<string, number>()
@@ -155,7 +167,47 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
   }
 
   const render = (lines: readonly TranscriptLine[], exclude?: ReadonlySet<string>): string[] =>
-    lines.filter((line) => !(line.id && exclude?.has(line.id))).map((line) => `${line.speaker}：${line.text}`)
+    lines.filter((line) => !(line.id && exclude?.has(line.id))).map(line =>
+        [`${line.speaker}：${line.text}`, line.imageDescription].filter(Boolean).join(' '))
+
+    function speakersOf(lines: TranscriptLine[]): SpeakerInfo[] {
+        const people = new Map<string, SpeakerInfo>()
+        for (const line of lines) {
+            if (line.about) people.set(line.about, { about: line.about, label: line.speaker })
+        }
+        return [...people.values()]
+    }
+
+    function socialLines(groupId: string): TranscriptLine[] {
+        const cutoff = runtime.clock.nowSim() - DEFAULT_SOCIAL_CONFIG.sessionGapMs
+        return prune(groupId).filter(line => line.atSim !== undefined && line.atSim >= cutoff)
+    }
+
+    function sampleGroup(groupId: string, addressed: boolean): void {
+        const active = extracting.get(groupId)
+        if (active) {
+            active.addressed ||= addressed
+            return
+        }
+        const host = runtime.runtimeManager.groupSocialRuntime(`onebot:group:${groupId}`)
+        if (!host?.social) return
+        const nowSim = runtime.clock.nowSim()
+        const fresh = socialLines(groupId).filter(line => !sampled.has(line))
+        const human = fresh.filter(line => line.about)
+        if (!human.length || (!addressed && human.length < Math.min(host.social.groupEvery, contextLines))) return
+        for (const line of fresh) sampled.add(line)
+        const next = { addressed: false }
+        extracting.set(groupId, next)
+        const update = runtime.runtimeManager.observeSocial(host, {
+            sceneId: host.instanceId, sessionId: host.instanceId, scene: 'group', turnId: `onebot:${human.at(-1)!.id}`,
+            speakers: speakersOf(human), lines: fresh.map(line => ({ from: line.about ?? 'self', text: line.text, atSim: line.atSim })),
+            addressed, sampled: true, nowSim,
+        })
+        track(update.finally(() => {
+            extracting.delete(groupId)
+            sampleGroup(groupId, next.addressed)
+        }))
+    }
 
   const recentUnprompted = (groupId: string): number[] => {
     const list = (unprompted.get(groupId) ?? []).filter((at) => now() - at < 3600_000)
@@ -207,10 +259,12 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
     if (now() - spokeAt < cooldownMs) return skip('COOLDOWN')
     if (recentUnprompted(groupId).length >= maxPerHour) return skip('HOURLY_CAP')
 
+    await Promise.all([...messages.map(m => m.imagesReady), handle.waitForImages(groupId)])
     const last = messages[messages.length - 1]!
     const ids = new Set(messages.map((m) => m.platformMessageId))
     const recent = render(prune(groupId), ids)
-    const inputs = messages.map((m) => ({ kind: 'speech' as const, text: `${speakerLabel(m)}：${m.text}`.slice(0, 500), ref: m.platformMessageId }))
+    const inputs = messages.map(m => ({ kind: 'speech' as const,
+        text: [`${speakerLabel(m)}：${m.text}`, ...(m.attachmentData ?? [])].join(' ').slice(0, 500), ref: m.platformMessageId }))
 
     const { identityService, runtimeManager } = runtime
     const instanceId = identityService.resolveOrCreate(last.platform, last.identity.platformUserId, last.identity.displayName).instance.id
@@ -222,6 +276,7 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
       recent,
       interests: catalog,
       policy: { allowed: ALLOWED_DECISIONS, speakThreshold, situation: GROUP_SITUATION, names },
+      additionalTurns: ['open_floor'],
       willingnessKey: `onebot-group:${groupId}`,
       quietOnFallback: true,
       recordSilence: false,
@@ -234,7 +289,8 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
     // Only the last speaker's own words become their user turn; everyone else's stay data.
     const own = messages.filter((m) => identityKey(m.identity) === identityKey(last.identity))
     const others = messages.filter((m) => identityKey(m.identity) !== identityKey(last.identity)).map((m) => m.platformMessageId)
-    const message: NormalizedMessage = { ...last, text: own.map((m) => m.text).join('\n') }
+    const message: NormalizedMessage = { ...last, text: own.map(m => m.text).join('\n'),
+        attachmentData: own.flatMap(m => m.attachmentData ?? []) }
     const brief = rt.extension?.thoughtGuidance?.(outcome.thought) ?? guidanceFor(outcome.thought)
     const sceneData = render(prune(groupId), new Set(own.map((m) => m.platformMessageId)))
     const settlement = outcome.thought.turn !== 'asking_me' && !outcome.thought.fallback
@@ -245,6 +301,7 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
       preAdmitted: true,
       silentOnBudgetExceeded: true,
       sceneData,
+      ...(socialEnabled ? { socialSpeakers: handle.socialSpeakers(groupId) } : {}),
     })
     settle(own.slice(0, -1), result.status)
     settle(messages.filter((m) => others.includes(m.platformMessageId)), 'ignored')
@@ -260,7 +317,8 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
   function recordSelf(groupId: string, text: string): void {
     const clean = text.replace(/\s+/g, ' ').trim()
     if (!clean) return
-    push(groupId, { id: null, speaker: '你', text: clean.slice(0, LINE_CHARS), at: now(), self: true })
+    push(groupId, { id: null, speaker: '你', text: clean.slice(0, LINE_CHARS), at: now(), self: true,
+        ...(socialEnabled ? { atSim: runtime.clock.nowSim() } : {}) })
     lastSelfAt.set(groupId, now())
   }
 
@@ -272,7 +330,16 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
       if (message.scene !== 'group' || !message.sceneId) return
       const text = message.text.trim()
       if (!text) return
-      push(message.sceneId, { id: message.platformMessageId, speaker: speakerLabel(message), text: text.slice(0, LINE_CHARS), at: now(), self: false })
+      const line: TranscriptLine = { id: message.platformMessageId, speaker: speakerLabel(message), text: text.slice(0, LINE_CHARS), at: now(), self: false,
+          ...(socialEnabled ? { about: socialSpeaker(identityKey(message.identity)).about, atSim: runtime.clock.nowSim() } : {}) }
+      push(message.sceneId, line)
+      if (message.imagesReady) {
+          pendingImages.set(line, message.imagesReady.then(() => {
+              line.imageDescription = message.attachmentData?.join(' ').slice(0, 500)
+              pendingImages.delete(line)
+          }))
+      }
+      if (socialEnabled) sampleGroup(message.sceneId, message.raw.mentioned === true)
     },
     consider(message) {
       const groupId = message.sceneId
@@ -294,8 +361,14 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
       settle(batch.messages, 'ignored')
     },
     recordSelf,
+    async waitForImages(groupId) {
+        await Promise.all(prune(groupId).map(line => pendingImages.get(line)))
+    },
     sceneData(groupId, excludeIds) {
       return render(prune(groupId), excludeIds)
+    },
+    socialSpeakers(groupId) {
+        return socialEnabled ? speakersOf(socialLines(groupId)) : []
     },
     transcript(groupId) {
       return prune(groupId)

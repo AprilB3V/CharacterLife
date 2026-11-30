@@ -18,6 +18,7 @@ import { PlatformStore } from '../persistence/platform-store.ts'
 import { IdentityService } from '../identity/identity-service.ts'
 import { InstanceRuntimeManager } from '../runtime/instance-runtime.ts'
 import type { InstanceRuntimeDeps } from '../runtime/instance-runtime.ts'
+import { socialEnabledFromEnv } from '../runtime/social/runtime.ts'
 import type { MemoryReviewMode } from '../runtime/memory-review.ts'
 import { MessageGateway } from './gateway.ts'
 import { QQAdapter } from '../adapters/qq/adapter.ts'
@@ -79,6 +80,11 @@ export interface WorldRuntimeConfig {
 }
 
 export interface RuntimeConfig {
+    rng?: InstanceRuntimeDeps['rng']
+    /** Enable social cognition. Defaults to CHARACTERLIFE_SOCIAL (off when unset). */
+    social?: boolean
+    /** Defaults to the thinking model, then the chat model. Null permits rendering only. */
+    socialExtractor?: LLMProvider | null
     configureInstance?: InstanceRuntimeDeps['configureInstance']
     /** Deployment-specific knowledge retrieval; absent deployments keep existing behavior. */
     referenceData?: (query: string) => string
@@ -130,6 +136,8 @@ export interface RuntimeConfig {
     /** 网关 access_token（可空） */
     accessToken?: string | null
     transport?: OneBotTransport
+    /** Use the active chat connection for group image descriptions. Defaults to true. */
+    vision?: boolean
     proactive?: boolean
     parse?: OneBotParseOptions
     /** Send each line of a reply as its own QQ message (default false) */
@@ -193,6 +201,7 @@ export interface RuntimeDescription {
   contextBudget: Record<string, unknown>
   memoryReview: string
   conversationStyle: boolean
+  social: boolean
   willingness: Record<string, unknown>
   thinkingLoop: Record<string, unknown>
   world: Record<string, unknown> | null
@@ -236,7 +245,7 @@ export interface RuntimeBundle {
   traces: TraceStore | null
   /** Resolved, secret-free configuration of this process. */
   describe(): RuntimeDescription
-  close(): void
+  close(): void | Promise<void>
 }
 
 export function defaultTemplate(): CharacterTemplate {
@@ -340,6 +349,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
   const thinkProvider = (config.thinkProvider === undefined ? thinkProviderFromEnv() : config.thinkProvider)
     ?? (config.thinkWithChat ? provider : null)
   const template = config.template ?? defaultTemplate()
+  const social = config.social ?? socialEnabledFromEnv()
   const tracesPerInstance = config.tracesPerInstance ?? 100
   const traces = tracesPerInstance > 0 ? new TraceStore({ perInstance: tracesPerInstance }) : null
   const thinkMaxTokens = config.thinkMaxTokens ?? thinkMaxTokensFromEnv()
@@ -380,13 +390,15 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
       : null
 
   const runtimeManager = new InstanceRuntimeManager({
+    social: social ? { template, worldId: config.worldId,
+        extractor: config.socialExtractor === undefined ? thinkProvider ?? provider : config.socialExtractor } : undefined,
     configureInstance: config.configureInstance,
     referenceData: config.referenceData,
     persistence,
     provider,
     clock,
     ids,
-    rng: new SeededRng(20250104),
+    rng: config.rng ?? new SeededRng(20250104),
     auditFile: config.auditFile ?? null,
     budget: config.budget,
     conversation: config.conversation,
@@ -434,6 +446,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
     })
     onebotAdapter = new OneBotAdapter({
       client: onebotClient,
+        visionProvider: config.onebot.vision === false ? undefined : provider,
       capabilities: config.onebot.proactive === false ? { proactive: false } : { proactive: true },
       parse: config.onebot.parse,
       splitReplies: config.onebot.splitReplies === true,
@@ -467,6 +480,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
       ? { name: thinkProvider.name, model: thinkProvider.model, maxTokens: thinkMaxTokens, settings: describeProvider(thinkProvider) }
       : null,
     conversation: structuredClone({ ...DEFAULT_CONVERSATION_CONFIG, ...config.conversation }) as unknown as Record<string, unknown>,
+    social,
     contextBudget: { ...DEFAULT_CONTEXT_BUDGET, ...config.budget },
     memoryReview: config.memoryReview ?? 'off',
     conversationStyle: config.conversationStyle === true,
@@ -521,7 +535,7 @@ export function assembleRuntime(config: RuntimeConfig): RuntimeBundle {
       thinking: description.thinking && thinkProvider === provider
         ? { ...structuredClone(description.thinking), name: provider.name, model: provider.model, settings: describeProvider(provider) }
         : structuredClone(description.thinking) }),
-    close: () => db.close(),
+    close: () => runtimeManager.socialPending ? runtimeManager.waitForSocial().then(() => db.close()) : db.close(),
     // 便于日志说明当前用的是哪个 provider
     ...({ providerNote: note } as Record<string, unknown>),
   } as RuntimeBundle
@@ -548,6 +562,7 @@ export interface EnvConfig {
     allowNonLoopback: boolean
     proactive: boolean
     parse: OneBotParseOptions
+    vision: boolean
     /** Send each line of a reply as its own message (ONEBOT_SPLIT_REPLIES, default true) */
     splitReplies: boolean
     /** Most messages one split reply becomes (ONEBOT_MAX_PARTS, default 8, at most 20) */
@@ -644,6 +659,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     // OneBot 是「网关 + 本体」两段式：只有显式给了 API 地址才装配适配器
     onebot: env.ONEBOT_API_BASE
       ? {
+            vision: env.ONEBOT_VISION !== 'false',
           baseUrl: env.ONEBOT_API_BASE,
           accessToken: env.ONEBOT_ACCESS_TOKEN ?? null,
           secret: env.ONEBOT_SECRET ?? null,

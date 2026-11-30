@@ -94,6 +94,19 @@ export interface ExtractedContent {
   text: string
   /** 是否 @ 了机器人自己 */
   mentionedSelf: boolean
+    images: OneBotImage[]
+    replyId: string | null
+}
+
+export interface OneBotImage {
+    url?: string
+    file?: string
+}
+
+export interface OneBotMessage extends NormalizedMessage {
+    images?: OneBotImage[]
+    /** Resolves when attachmentData is ready. Kept only for this admitted event. */
+    imagesReady?: Promise<void>
 }
 
 function asString(value: unknown): string | null {
@@ -114,6 +127,15 @@ function idOf(value: unknown): string | null {
 export function extractContent(message: unknown, rawMessage: unknown, selfId: string | null): ExtractedContent {
   const parts: string[] = []
   let mentionedSelf = false
+    const images: OneBotImage[] = []
+    let replyId: string | null = null
+    const addImage = (url: unknown, file: unknown): void => {
+        parts.push('[图片]')
+        images.push({
+            ...(typeof url === 'string' && url ? { url } : {}),
+            ...(typeof file === 'string' && file ? { file } : {}),
+        })
+    }
 
   const handleCQString = (raw: string): void => {
     const matches = [...raw.matchAll(CQ_CODE)]
@@ -131,7 +153,9 @@ export function extractContent(message: unknown, rawMessage: unknown, selfId: st
         const qq = cqParam(params, 'qq')
         if (selfId && qq === selfId) mentionedSelf = true
       } else if (type === 'image') {
-        parts.push('[图片]')
+          addImage(decodeCQEscapes(cqParam(params, 'url') ?? ''), decodeCQEscapes(cqParam(params, 'file') ?? ''))
+      } else if (type === 'reply') {
+          replyId ??= cqParam(params, 'id')
       } else if (type === 'face' || type === 'mface') {
         /* 表情无信息量，丢弃 */
       } else if (type === 'record') {
@@ -158,7 +182,7 @@ export function extractContent(message: unknown, rawMessage: unknown, selfId: st
           break
         }
         case 'image':
-          parts.push('[图片]')
+            addImage(data.url, data.file || data.file_id)
           break
         case 'record':
           parts.push('[语音]')
@@ -170,7 +194,7 @@ export function extractContent(message: unknown, rawMessage: unknown, selfId: st
         case 'mface':
           break
         case 'reply':
-          /* 引用段：回复对象信息，不进正文 */
+            replyId ??= idOf(data.id)
           break
         default:
           if (typeof data.text === 'string') parts.push(data.text)
@@ -182,7 +206,7 @@ export function extractContent(message: unknown, rawMessage: unknown, selfId: st
     handleCQString(rawMessage)
   }
 
-  return { text: sanitizeOneBotText(decodeCQEscapes(parts.join(''))), mentionedSelf }
+    return { text: sanitizeOneBotText(decodeCQEscapes(parts.join(''))), mentionedSelf, images, replyId }
 }
 
 function parseTimestamp(value: unknown): number {
@@ -219,7 +243,7 @@ const SCENE_BY_MESSAGE_TYPE: Record<string, SceneKind | undefined> = {
 }
 
 /** 解析一条 OneBot 事件；不是消息事件时返回 null。 */
-export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}): NormalizedMessage | null {
+export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}): OneBotMessage | null {
   if (!raw || typeof raw !== 'object') throw new InboundParseError('OneBot 事件不是对象')
   const event = raw as Record<string, unknown>
 
@@ -247,7 +271,7 @@ export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}): N
   const groupId = idOf(event.group_id)
   if (scene === 'group' && !groupId) throw new InboundParseError('OneBot 群消息缺少 group_id')
 
-  const { text, mentionedSelf } = extractContent(event.message, event.raw_message, selfId)
+    const { text, mentionedSelf, images, replyId } = extractContent(event.message, event.raw_message, selfId)
 
   // 群聊：没被 @ 且不是指令 → 丢弃（不改状态，也不调用模型）
   if (scene === 'group' && opts.groupListen === true) {
@@ -278,11 +302,11 @@ export function parseOneBotEvent(raw: unknown, opts: OneBotParseOptions = {}): N
     },
     scene,
     sceneId,
-    text,
+    text: text || (scene === 'group' && (replyId || event.reply_message_id) ? '[引用消息]' : ''),
     timestamp: parseTimestamp(event.time),
     replyTarget: encodeReplyTarget(replyTarget),
-    // OneBot 的 reply 段没有统一字段位置：数组格式在 message 里，这里只取 top-level 兜底
-    replyToMessageId: idOf(event.reply_message_id),
+    replyToMessageId: replyId ?? idOf(event.reply_message_id),
+    ...(scene === 'group' && images.length ? { images } : {}),
     trust: 'untrusted',
     raw: {
       postType,

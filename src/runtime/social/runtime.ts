@@ -7,7 +7,7 @@
  *
  * Switchable: when disabled it returns nothing and makes no extractor call, so the ablation arm
  * costs exactly what the plain companion costs. State lives in one extension-state key.
- * Host wiring (OneBot speaker ids, scenes) is T1b; this class takes them as plain arguments.
+ * The host supplies stable speaker ids and one scene for each private chat or group.
  */
 
 import type { LLMProvider } from '../../kernel/types.ts'
@@ -57,6 +57,10 @@ export interface AfterTurnInput {
     lines: TurnLine[]
     /** The character was named or replied to in a group */
     addressed: boolean
+    /** The host already sampled new lines from its bounded group transcript. */
+    sampled?: boolean
+    /** Start sessions for the people who contributed evidence, in extraction order. */
+    sessionId?: string
     nowSim: number
 }
 
@@ -103,7 +107,7 @@ export class SocialRuntime {
     readonly module: SocialCognitionPort
     #extractor: LLMProvider | null
     #characterName: string
-    #groupEvery: number
+    readonly groupEvery: number
     #groupCounters = new Map<string, number>()
     #buffers = new Map<string, SceneBuffer>()
     #predictionScene = new Map<string, { sceneId: string; prediction: string }>()
@@ -113,7 +117,7 @@ export class SocialRuntime {
         this.enabled = opts.enabled
         this.#extractor = opts.extractor
         this.#characterName = opts.characterName
-        this.#groupEvery = Math.max(1, Math.floor(opts.groupEvery ?? 4))
+        this.groupEvery = Math.max(1, Math.floor(opts.groupEvery ?? 4))
         const host = opts.host
         this.module = createSocialCognition({
             enabled: opts.enabled,
@@ -129,8 +133,24 @@ export class SocialRuntime {
         // Fresh objects every time: callers may mutate what they get
         if (!this.enabled) return { guidance: [], data: '' }
         for (const s of input.speakers) this.module.beginSession(s.about, input.sessionId, input.nowSim)
-        const views = input.speakers.map((s) => this.module.view(s.about, input.nowSim))
-        return { guidance: [...SOCIAL_GUIDANCE], data: renderSocialData(input.speakers, views) }
+        return this.brief(input.speakers, input.nowSim)
+    }
+
+    /** Reading a bystander's view must not renew their session. */
+    brief(speakers: SpeakerInfo[], nowSim: number): TurnBrief {
+        if (!this.enabled) return { guidance: [], data: '' }
+        const views = speakers.map(s => this.module.view(s.about, nowSim))
+        return { guidance: [...SOCIAL_GUIDANCE], data: renderSocialData(speakers, views) }
+    }
+
+    idle(): Promise<void> {
+        return this.#queue
+    }
+
+    finishSession(about: string, nowSim: number): Promise<void> {
+        const run = this.#queue.then(() => { this.endSession(about, nowSim) })
+        this.#queue = run.catch(() => {})
+        return run
     }
 
     /** Extractions run one at a time, so outcomes always judge the predictions they were shown. */
@@ -156,10 +176,10 @@ export class SocialRuntime {
             buffer.lines.splice(0, buffer.lines.length - BUFFER_LINES)
         }
         this.#buffers.set(input.sceneId, buffer)
-        if (input.scene === 'group' && !input.addressed) {
+        if (input.scene === 'group' && !input.addressed && !input.sampled) {
             const n = (this.#groupCounters.get(input.sceneId) ?? 0) + 1
             this.#groupCounters.set(input.sceneId, n)
-            if (n % this.#groupEvery !== 0) return { ...trace, skipped: 'group_sampling' }
+            if (n % this.groupEvery !== 0) return { ...trace, skipped: 'group_sampling' }
         }
         this.#buffers.delete(input.sceneId)
         trace.dropped = buffer.dropped
@@ -167,6 +187,19 @@ export class SocialRuntime {
         // Only people who still have a line in the buffer are speakers of this extraction.
         const present = new Set(buffer.lines.map((l) => l.from))
         const speakers = [...buffer.speakers.values()].filter((s) => present.has(s.about))
+        const speakerTimes = new Map<string, { first: number; last: number }>()
+        if (input.sessionId) {
+            for (const line of buffer.lines) {
+                if (!buffer.speakers.has(line.from)) continue
+                const at = line.atSim ?? input.nowSim
+                const times = speakerTimes.get(line.from)
+                if (times) times.last = at
+                else {
+                    speakerTimes.set(line.from, { first: at, last: at })
+                    trace.changes.push(...this.module.beginSession(line.from, input.sessionId, at))
+                }
+            }
+        }
         const views = speakers.map((s) => this.module.view(s.about, input.nowSim))
         // Predictions are checked only in the scene where they were made.
         const predictions = openPredictions(views).filter((p) => {
@@ -191,19 +224,29 @@ export class SocialRuntime {
             if (!p) continue
             const current = this.module.view(p.about, input.nowSim).now.find((h) => h.id === o.id)
             if (!current || current.prediction !== p.prediction) continue
-            const changes = this.module.resolvePrediction(o.id, o.hit, `${input.turnId}#check`, input.nowSim)
+            const changes = this.module.resolvePrediction(o.id, o.hit, `${input.turnId}#check`, speakerTimes.get(p.about)?.last ?? input.nowSim)
             if (changes.length === 0) continue
             this.#predictionScene.delete(o.id)
             trace.changes.push(...changes)
             trace.resolved.push({ id: o.id, about: p.about, hit: o.hit, confidence: confidence.get(o.id) ?? 0 })
         }
-        const evidence = res.extraction.evidence.map((e) => ({ ...e, ref: input.turnId }))
-        trace.changes.push(...this.module.observe(evidence, input.nowSim))
+        const evidence = res.extraction.evidence
+        const times = [...new Set(evidence.map(e => e.atSim ?? input.nowSim))].sort((a, b) => a - b)
+        for (const time of times) {
+            const items = evidence.filter(e => (e.atSim ?? input.nowSim) === time).map(e => ({ ...e, ref: input.turnId }))
+            trace.changes.push(...this.module.observe(items, time))
+        }
         trace.evidence = evidence.length
         for (const c of res.extraction.cues) {
-            const changes = this.module.proposeCue({ ...c, sourceRef: input.turnId }, input.nowSim)
+            const changes = this.module.proposeCue({ ...c, sourceRef: input.turnId }, speakerTimes.get(c.about)?.last ?? input.nowSim)
             if (changes.some((x) => x.kind === 'cue_proposed')) trace.cuesProposed++
             trace.changes.push(...changes)
+        }
+        if (input.sessionId) {
+            // A speaker's final line counts as presence even if it yielded no evidence.
+            for (const [about, { first, last }] of speakerTimes) {
+                if (last !== first) trace.changes.push(...this.module.beginSession(about, input.sessionId, last))
+            }
         }
         trace.changes.push(...this.module.sweep(input.nowSim))
         // Remember where each live prediction was made

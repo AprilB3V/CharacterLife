@@ -67,6 +67,7 @@ const runtime = assembleRuntime({
   thinkWithChat: cfg.thinkWithChat,
   onebot: {
     baseUrl: cfg.baseUrl,
+    vision: cfg.vision,
     accessToken: cfg.accessToken,
     proactive: cfg.proactive,
     parse: cfg.parse,
@@ -108,7 +109,7 @@ const ownerConsole = await bootConsole(runtime)
 const shutdown = async (): Promise<void> => {
   console.log('\n正在等待在途事件处理完…')
   await Promise.allSettled([handle.close(), ownerConsole?.close()])
-  runtime.close()
+  await runtime.close()
   process.exit(0)
 }
 process.on('SIGINT', () => void shutdown())

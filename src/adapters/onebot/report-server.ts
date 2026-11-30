@@ -20,6 +20,7 @@ import { identityKey } from '../../api/gateway.ts'
 import type { NormalizedMessage } from '../protocol.ts'
 import { verifyOneBotSignature } from './webhook.ts'
 import { isCommandText } from './events.ts'
+import type { OneBotMessage } from './events.ts'
 import type { GroupListenOptions, GroupListenerHandle } from './group-listener.ts'
 import { createGroupListener } from './group-listener.ts'
 
@@ -52,7 +53,7 @@ export interface OneBotReportServerOptions {
 }
 
 interface PendingBatch {
-  messages: NormalizedMessage[]
+    messages: OneBotMessage[]
   firstAt: number
   timer: ReturnType<typeof setTimeout> | null
   done: () => void
@@ -97,6 +98,7 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
   const maxHoldMs = opts.maxHoldMs ?? 15_000
   const random = opts.random ?? Math.random
   const batches = new Map<string, PendingBatch>()
+    const orderedReplies = new Map<string, Promise<void>>()
 
   const log = (payload: Record<string, unknown>): void => {
     logger(JSON.stringify({ t: new Date().toISOString(), ...payload }))
@@ -130,19 +132,37 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
 
   const batchKey = (message: NormalizedMessage): string => `${identityKey(message.identity)}|${message.replyTarget}`
 
-  /** Run one held turn: all its messages go to the model as one input, in arrival order. */
-  async function flush(key: string): Promise<void> {
+    function inReplyOrder(key: string, send: () => Promise<void>): Promise<void> {
+        const previous = orderedReplies.get(key) ?? Promise.resolve()
+        const next = previous.then(send, send)
+        orderedReplies.set(key, next)
+        return next.finally(() => {
+            if (orderedReplies.get(key) === next) orderedReplies.delete(key)
+        })
+    }
+
+  function flush(key: string): Promise<void> {
     const batch = batches.get(key)
-    if (!batch) return
+    if (!batch) return orderedReplies.get(key) ?? Promise.resolve()
     batches.delete(key)
     if (batch.timer) clearTimeout(batch.timer)
+    return inReplyOrder(key, () => reply(batch))
+  }
+
+  /** Run one held turn: all its messages go to the model as one input, in arrival order. */
+  async function reply(batch: PendingBatch): Promise<void> {
     const last = batch.messages[batch.messages.length - 1]!
-    const merged: NormalizedMessage = { ...last, text: batch.messages.map((m) => m.text).join('\n') }
-    const groupId = listener && last.scene === 'group' ? last.sceneId : null
+    const groupId = last.scene === 'group' && last.sceneId && listener?.listensTo(last.sceneId) ? last.sceneId : null
     try {
+        await Promise.all([...batch.messages.map(m => m.imagesReady), groupId ? listener!.waitForImages(groupId) : undefined])
+        const merged: NormalizedMessage = {
+            ...last, text: batch.messages.map(m => m.text).join('\n'),
+            attachmentData: batch.messages.flatMap(m => m.attachmentData ?? []),
+        }
       const sceneData = groupId ? listener!.sceneData(groupId, new Set(batch.messages.map((m) => m.platformMessageId))) : []
       const outcome = await runtime.gateway.handleMessage(adapter!, merged, [], undefined,
-        { preAdmitted: true, ...(sceneData.length ? { sceneData } : {}) })
+        { preAdmitted: true, ...(sceneData.length ? { sceneData } : {}),
+            ...(groupId ? { socialSpeakers: listener!.socialSpeakers(groupId) } : {}) })
       if (groupId && outcome.reply && outcome.delivery?.ok) listener!.recordSelf(groupId, outcome.reply)
       // The gateway settles the last message id; settle the earlier ones the same way.
       for (const m of batch.messages.slice(0, -1)) {
@@ -156,7 +176,7 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     }
   }
 
-  function hold(message: NormalizedMessage): void {
+  function hold(message: OneBotMessage): void {
     if (!replyWait) {
       // No reply wait: a one-message batch answered at once.
       let done!: () => void
@@ -182,7 +202,7 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
 
   /** Held path: admit now (dedupe and rate limit per message), reply after the wait. */
   async function receive(payload: unknown, started: number): Promise<void> {
-    let message: NormalizedMessage | null
+    let message: OneBotMessage | null
     try {
       message = adapter!.parseInbound(payload)
     } catch (err) {
@@ -194,19 +214,29 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     // Parsed with groupListen: group messages that do not @ the bot arrive too.
     const groupId = message.scene === 'group' ? message.sceneId : null
     const overheard = groupId !== null && message.raw.mentioned === false
-    if (overheard && !(listener && listener.listensTo(groupId))) {
+    if (overheard && listener && !listener.listensTo(groupId)) {
       if (!isCommandText(message.text.trim())) return
     }
     if (isCommandText(message.text.trim())) {
       // Commands answer at once; anything held for this chat goes first to keep the order.
-      await flush(batchKey(message))
-      logOutcome(kind, await runtime.gateway.handleMessage(adapter!, message), started)
+        const key = batchKey(message)
+        void flush(key)
+        const command = message
+        await inReplyOrder(key, async () => logOutcome(kind, await runtime.gateway.handleMessage(adapter!, command), started))
       return
     }
     const admitted = runtime.gateway.admit(message)
     if (!admitted.ok) {
       log({ level: 'info', kind, status: admitted.status, instance: null, reason: admitted.reason, ms: Date.now() - started })
       return
+    }
+    if (groupId && (message.images?.length || message.replyToMessageId)) {
+        const incoming = message
+        incoming.imagesReady = adapter!.readAttachments(incoming).then(data => {
+            incoming.attachmentData = data
+            delete incoming.images
+        })
+        track(incoming.imagesReady)
     }
     if (listener && groupId && listener.listensTo(groupId)) {
       listener.hear(message)
@@ -256,6 +286,8 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
           json(res, 200, {
             ok: true,
             service: 'characterlife-onebot',
+            visionModel: adapter.visionModel,
+            social: runtime.describe().social,
             uptimeSec: Math.round(process.uptime()),
             adapter: adapter.describe(),
             signature: secret ? 'on' : 'off',
