@@ -90,6 +90,8 @@ export class ThinkingLoop {
 }
 
 export interface DecideContext {
+    /** A turn-local bonus for a matched interest; never feeds the next turn. */
+    interestBonus?: number
   allowed: readonly string[]
   speakThreshold: number
   willingness: Willingness
@@ -112,7 +114,7 @@ export function decideThought(draft: ThoughtDraft, ctx: DecideContext): ThoughtR
   const askedMe = draft.turn === 'asking_me' && heardSpeech
   const wants = draft.decision !== v.silent
   const value = ctx.willingness.observe({ addressed: ctx.addressed, question: askedMe, events: ctx.events, utterances: ctx.utterances }, ctx.nowSim)
-  const effective = Math.min(1, value + (wants ? ctx.willingness.config.thinkerWants : 0))
+  const effective = Math.min(1, value + (wants ? ctx.willingness.config.thinkerWants : 0) + (ctx.interestBonus ?? 0))
   const result = (decision: string, ruling: string): ThoughtResult => ({ ...draft, decision, proposed: draft.decision, ruling, willingness: effective })
   const replyOr = (fallback: string) => allowed.has(v.reply) ? v.reply : fallback
 

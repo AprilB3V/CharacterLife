@@ -20,8 +20,10 @@ import type { InboundOutcome } from '../../api/gateway.ts'
 import { identityKey } from '../../api/gateway.ts'
 import { guidanceFor } from '../../api/think-guidance.ts'
 import type { NormalizedMessage, PlatformAdapter } from '../protocol.ts'
+import { createGroupInterests } from './group-interests.ts'
 
 export interface GroupListenOptions {
+    interestWeights?: Readonly<Record<string, number>>
   /** Raw group ids to listen in; empty = every group. Other groups keep the @-only behavior. */
   groups?: readonly string[]
   /** Quiet time after the last message before thinking, ms (merged per group). Default 8000-15000. */
@@ -66,6 +68,7 @@ export interface GroupListenerHandle {
   /** Run pending batches now (shutdown). */
   flushAll(): Promise<void>
   readonly pending: number
+  readonly interestPolicy: { topics: number; learning: boolean }
 }
 
 export interface GroupListenerDeps {
@@ -90,7 +93,8 @@ const ALLOWED_DECISIONS = ['silent', 'reply', 'tease', 'advise'] as const
 /** Trusted situation for the thinker: fixed text only, never group content. */
 const GROUP_SITUATION = [
   '你在一个 QQ 群里旁听，群友之间在聊天，大多数消息不是对你说的。每条消息前面是发言人的称呼，“你”是你自己。',
-  '没人找你时默认 silent。只在这些情况开口：有人在问大家而你确实知道；话题正好落在你熟悉或在意的事上，你有具体的一句可以接；有人叫你的名字。',
+  '群里公开聊到感兴趣的话题时，你是可以自然加入的群友。按你有没有具体的一句想接来选 decision，没被点名也可以 reply。有人向大家提问且你知道答案时也可以接。',
+  '没有想补充的内容、遇到私人对话或对方还没说完就选 silent。开口频率和兴趣加权由运行时计算。',
   '不要每条都接，不要复述别人的话，不要为了存在感插话，别人两个人聊得正热时别打断。你刚说过话就更要克制。',
   'turn 只有在对方明确是在跟你说话时才是 asking_me。',
 ].join('\n')
@@ -125,6 +129,8 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
   const contextMaxAgeMs = opts.contextMaxAgeMs ?? 3 * 3600_000
   const names = [runtime.template.profile.name, ...(opts.names ?? [])].map((n) => n.trim()).filter(Boolean)
   const canThink = runtime.thinkProvider !== null
+  const interests = canThink ? createGroupInterests(runtime, opts.interestWeights,
+      reason => log({ level: 'warn', kind: 'listen/group/self', reason })) : null
 
   const transcripts = new Map<string, TranscriptLine[]>()
   const batches = new Map<string, Batch>()
@@ -191,9 +197,10 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
   async function think(groupId: string, batch: Batch): Promise<void> {
     const started = now()
     const messages = batch.messages
+    let matchedWeight: number | undefined
     const skip = (reason: string): void => {
       settle(messages, 'ignored')
-      log({ level: 'info', kind: 'listen/group', status: 'silent', reason, heard: messages.length, ms: now() - started })
+      log({ level: 'info', kind: 'listen/group', status: 'silent', reason, heard: messages.length, matchedWeight, ms: now() - started })
     }
     if (!canThink) return skip('NO_THINKER')
     const spokeAt = lastSelfAt.get(groupId) ?? 0
@@ -208,15 +215,18 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
     const { identityService, runtimeManager } = runtime
     const instanceId = identityService.resolveOrCreate(last.platform, last.identity.platformUserId, last.identity.displayName).instance.id
     const rt = runtimeManager.get(instanceId)
+    const catalog = interests?.current() ?? []
     const outcome = await runtimeManager.withLock(instanceId, () => runtimeManager.think(rt, {
       identityKey: `${identityKey(last.identity)}#group:${groupId}`,
       inputs,
       recent,
+      interests: catalog,
       policy: { allowed: ALLOWED_DECISIONS, speakThreshold, situation: GROUP_SITUATION, names },
       willingnessKey: `onebot-group:${groupId}`,
       quietOnFallback: true,
       recordSilence: false,
     }))
+    matchedWeight = catalog.find(t => t.label === outcome.thought.matchedInterest)?.weight ?? 0
     if (outcome.silent) return skip(`THOUGHT: ${outcome.thought.ruling}`.slice(0, 120))
     // She spoke in this group while thinking (a direct reply): do not pile a second line on it.
     if ((lastSelfAt.get(groupId) ?? 0) > spokeAt) return skip('SPOKE_MEANWHILE')
@@ -227,6 +237,8 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
     const message: NormalizedMessage = { ...last, text: own.map((m) => m.text).join('\n') }
     const brief = rt.extension?.thoughtGuidance?.(outcome.thought) ?? guidanceFor(outcome.thought)
     const sceneData = render(prune(groupId), new Set(own.map((m) => m.platformMessageId)))
+    const settlement = outcome.thought.turn !== 'asking_me' && !outcome.thought.fallback
+        ? interests?.plan(outcome.thought.matchedInterest, last) : null
     const result: InboundOutcome = await runtime.gateway.handleMessage(adapter, message, [], undefined, {
       guidance: [...brief.guidance, ...GROUP_REPLY_GUIDANCE],
       thoughtData: brief.data,
@@ -239,9 +251,10 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
     if (result.reply && result.delivery?.ok) {
       recordSelf(groupId, result.reply)
       recentUnprompted(groupId).push(now())
+      if (result.modelReply) settlement?.(result.delivery)
     }
     log({ level: 'info', kind: 'listen/group', status: result.reply ? result.status : 'silent', instance: result.instanceId,
-      decision: outcome.thought.decision, heard: messages.length, reason: result.reason, ms: now() - started })
+      decision: outcome.thought.decision, matchedWeight, heard: messages.length, reason: result.reason, ms: now() - started })
   }
 
   function recordSelf(groupId: string, text: string): void {
@@ -292,6 +305,9 @@ export function createGroupListener(deps: GroupListenerDeps): GroupListenerHandl
     },
     get pending() {
       return batches.size
+    },
+    get interestPolicy() {
+        return { topics: interests?.size ?? 0, learning: interests?.learning ?? false }
     },
   }
   return handle

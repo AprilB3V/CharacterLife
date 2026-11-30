@@ -48,6 +48,7 @@ import type { WillingnessConfig } from '../kernel/thinking/willingness.ts'
 import type { ContextBudget } from '../context/manager.ts'
 import type { ConversationConfig } from '../conversation/service.ts'
 import { WorldService } from '../kernel/world/service.ts'
+import { parseInterestWeights } from '../adapters/onebot/group-interests.ts'
 import { shenZhiweiProfile, shenZhiweiTimeline, shenZhiweiVoice } from '../../examples/characters/shen-zhiwei.ts'
 
 /**
@@ -590,6 +591,7 @@ export function groupListenFromEnv(env: NodeJS.ProcessEnv = process.env): GroupL
   const wait = parseWaitRange(env.ONEBOT_GROUP_LISTEN_WAIT_MS ?? '8000-15000')
   return {
     groups: list(env.ONEBOT_GROUP_LISTEN_IDS),
+    interestWeights: parseInterestWeights(env.ONEBOT_GROUP_INTEREST_WEIGHTS),
     ...(wait ? { wait } : {}),
     cooldownMs: numberOr(env.ONEBOT_GROUP_COOLDOWN_MS, 90_000),
     maxPerHour: numberOr(env.ONEBOT_GROUP_MAX_PER_HOUR, 12),

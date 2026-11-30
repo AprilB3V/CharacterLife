@@ -136,6 +136,8 @@ export interface ThoughtBrief {
 }
 
 export interface ThinkOptions {
+    /** Shared-scene interests and their current participation weights (0..1). */
+    interests?: readonly { label: string; weight: number }[]
   identityKey: string
   inputs: readonly ThinkInput[]
   /** Input queued while thinking; drained between steps. */
@@ -422,6 +424,7 @@ export class InstanceRuntimeManager {
       inputs: opts.inputs,
       drain: opts.drain ?? (() => []),
       build: (inputs, previous, chainDepth) => ({ inputs, previous, chainDepth, persona, situation: policy?.situation ?? '', recent, vocabulary,
+        ...(opts.interests?.length ? { interestLabels: opts.interests.map(t => t.label) } : {}),
         pendingClarification: policy?.pendingClarification ?? null }),
     })
     for (const step of run.steps) opts.onStep?.(step)
@@ -435,6 +438,7 @@ export class InstanceRuntimeManager {
     const names = policy?.names ?? [profile.name]
     const nowSim = this.#deps.clock.nowSim()
     const thought = decideThought(run.draft, {
+      interestBonus: 0.25 * (opts.interests?.find(t => t.label === run.draft.matchedInterest)?.weight ?? 0),
       allowed, speakThreshold: policy?.speakThreshold ?? 0.5, willingness, vocabulary, nowSim,
       addressed: speech.some((input) => names.some((name) => name && input.text.includes(name))),
       events: (policy?.freshEvents ?? 0) + run.inputs.filter((input) => input.kind === 'event').length,

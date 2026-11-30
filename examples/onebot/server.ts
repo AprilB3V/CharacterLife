@@ -94,6 +94,10 @@ console.log(`角色：${runtime.template.profile.name}（${runtime.template.id} 
 console.log(`对话格式：${conversationStyle ? '学习对方说话方式与节奏' : '关闭'}`)
 console.log(`回复节奏：${cfg.replyWait ? `等待 ${cfg.replyWait.minMs}~${cfg.replyWait.maxMs}ms 合并补充消息` : '立即回复'}，${cfg.splitReplies ? '按行拆条发送' : '整条发送'}`)
 const gl = cfg.groupListen
+if (handle.groupListener && runtime.thinkProvider) {
+    const { topics, learning } = handle.groupListener.interestPolicy
+    console.log(`群聊兴趣加权：${topics} 项，Self 检定账本${learning ? '已接入' : '未启用'}`)
+}
 console.log(`群聊策略：${gl
   ? `旁听全部消息并自主决定是否接话（${gl.groups?.length ? `群 ${gl.groups.length} 个` : '所有群'}，冷却 ${Math.round((gl.cooldownMs ?? 0) / 1000)}s，每小时最多 ${gl.maxPerHour} 句，阈值 ${gl.speakThreshold}；思考模型：${runtime.thinkProvider ? runtime.thinkProvider.model : '无，只记上下文'}）`
   : cfg.parse.groupMentionOnly === false ? '每条消息都回应（慎用）' : '仅被 @ 或 /指令时回应'}`)

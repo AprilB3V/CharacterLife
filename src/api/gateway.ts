@@ -37,6 +37,7 @@ export type InboundStatus =
   | 'delivery_failed'
 
 export interface InboundOutcome {
+    modelReply?: boolean
   status: InboundStatus
   platform: string
   platformMessageId: string | null
@@ -335,6 +336,7 @@ export class MessageGateway {
       }
       return {
         reply: result.reply,
+        modelReply: result.modelReply,
         sessionId,
         delivery,
         status: 'replied' as InboundStatus,
@@ -355,6 +357,7 @@ export class MessageGateway {
       instanceId,
       sessionId: outcome.sessionId,
       reply: outcome.reply,
+      ...(outcome.modelReply ? { modelReply: true } : {}),
       delivery: outcome.delivery,
       reason: outcome.delivery?.error?.code ?? null,
       usage: outcome.usage ?? null,

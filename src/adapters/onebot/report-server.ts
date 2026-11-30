@@ -260,6 +260,7 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
             adapter: adapter.describe(),
             signature: secret ? 'on' : 'off',
             inflight: inflight.size,
+            ...(listener ? { groupInterests: listener.interestPolicy, pendingGroupBatches: listener.pending } : {}),
           })
           return
         }

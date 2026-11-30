@@ -235,7 +235,7 @@ async function stop(p: Profile, quiet = false): Promise<void> {
     // Hard stop on Windows, so first let in-flight turns finish (up to 30s).
     for (let i = 0; i < 60; i++) {
       const h = await health(p)
-      if (!h || Number(h.inflight ?? 0) === 0) break
+      if (!h || (Number(h.inflight ?? 0) === 0 && Number(h.pendingGroupBatches ?? 0) === 0)) break
       if (i === 0) console.log('等待在途对话处理完…')
       await sleep(500)
     }

@@ -31,6 +31,10 @@ export function buildThinkerPrompt(request: ThinkRequest): { system: string; use
     'heard：原样复述新听到的话（多句用 / 分隔）。',
     'meant：对方真正的意思。语音识别可能有同音错字，结合情境推断；推断不出就照抄 heard。',
     'meantConf：0 到 1，你对 meant 的把握。',
+    ...(request.interestLabels?.length ? [
+        'interestId：按语义判断这批新发言的中心话题，填最贴切的一项兴趣编号，无关填 0。可以用前文理解指代。',
+        '只有具体话题相关时才匹配。“日常闲聊”指具体生活琐事，普通群聊、单纯问候和两人间的事务都不足以匹配。昵称和是否点名不参与话题匹配。',
+    ] : []),
     `turn：${v.turns.join('|')}。对方这轮说完了没有、是不是在问你。`,
     `decision：${v.decisions.join('|')}。${v.silent} 表示这次不开口：没话可说、没有依据、对方还没说完，都选 ${v.silent}。`,
     `${v.ask} 只在对方的话需要你回应、而你没听懂时用；没听懂但不需要你回应（对方在自言自语、在操作、在念游戏文本），选 ${v.silent}。识别有错字但意思猜得出来，就按猜的意思处理，不要问。`,
@@ -42,6 +46,7 @@ export function buildThinkerPrompt(request: ThinkRequest): { system: string; use
     'terms：对方话里你不认识的词、像黑话或专有名词的词（最多 3 个），每个 {"term": 词}；能从上下文推断时再加 "meaning"（在这里的意思）和 "plain"（单看这个词的通常意思）。没有就省略。',
   ].filter(Boolean).join('\n')
   const user = [
+    ...(request.interestLabels?.length ? [`角色的兴趣资料：\n${request.interestLabels.map((s, i) => `${i + 1}. ${s}`).join('\n')}`] : []),
     request.recent.length ? `最近对话：\n${request.recent.join('\n')}` : '最近对话：无',
     request.pendingClarification
       ? `你之前问过一句确认：识别原话「${request.pendingClarification.heard}」，你猜是「${request.pendingClarification.meant}」。`
@@ -90,11 +95,14 @@ export function parseThought(text: string, request: ThinkRequest): ThoughtDraft 
       }).slice(0, 3)
     : undefined
   const clarifiesRaw = value.clarifies as Record<string, unknown> | undefined
+  const matchedInterest = typeof value.interestId === 'number' && Number.isInteger(value.interestId) && value.interestId > 0
+      ? request.interestLabels?.[value.interestId - 1] : undefined
   const clarifies = clarifiesRaw && typeof clarifiesRaw === 'object'
     ? { heard: shortText(clarifiesRaw.heard, 200), meant: shortText(clarifiesRaw.meant, 200) }
     : undefined
   return {
     heard: shortText(value.heard, 500) ?? heardFallback,
+    ...(matchedInterest ? { matchedInterest } : {}),
     meant: shortText(value.meant, 500) ?? shortText(value.heard, 500) ?? heardFallback,
     meantConf: clamp01(value.meantConf),
     turn: pick(value.turn, v.turns, 'done'),

@@ -14,6 +14,7 @@ import { OneBotAdapter } from '../../src/adapters/onebot/adapter.ts'
 import type { OneBotApiClient } from '../../src/adapters/onebot/api-client.ts'
 import { anonymizeUserId, parseOneBotEvent } from '../../src/adapters/onebot/events.ts'
 import type { GroupListenOptions } from '../../src/adapters/onebot/group-listener.ts'
+import { createGroupInterests, parseInterestWeights } from '../../src/adapters/onebot/group-interests.ts'
 import { createOneBotReportServer } from '../../src/adapters/onebot/report-server.ts'
 import { cleanupDirs, freshDir, oneBotGroupEvent } from './helpers.ts'
 
@@ -35,21 +36,22 @@ function groupClient() {
 }
 
 /** Thinker double: answers every thinking call with `decision`, records the prompts. */
-function fakeThinker(decision: () => string, turn = 'done') {
+function fakeThinker(decision: () => string, turn = 'done', interestId?: number) {
   const prompts: string[] = []
   const provider: LLMProvider = {
     name: 'fake-thinker',
     model: 'fake-thinker',
     async complete(request: LLMRequest): Promise<LLMResponse> {
       prompts.push(`${request.system}\n${request.messages.map((m) => m.content).join('\n')}`)
-      const text = JSON.stringify({ heard: 'x', meant: 'x', meantConf: 0.9, turn, decision: decision(), emotion: 'neutral', reason: '有依据' })
+      const text = JSON.stringify({ heard: 'x', meant: 'x', meantConf: 0.9, turn, decision: decision(), interestId, emotion: 'neutral', reason: '有依据' })
       return { text, provider: 'fake-thinker', model: 'fake-thinker', usage: null, latencyMs: 1 }
     },
   }
   return { provider, prompts }
 }
 
-function setup(opts: { decision?: () => string; listen?: GroupListenOptions; thinker?: LLMProvider | null; turn?: string } = {}) {
+function setup(opts: { decision?: () => string; listen?: GroupListenOptions; thinker?: LLMProvider | null; turn?: string;
+    interestId?: number; dbPath?: string; failChat?: boolean } = {}) {
   const chatRequests: string[] = []
   const mock = new MockProvider({ mode: 'in-character' })
   const chat: LLMProvider = {
@@ -57,14 +59,15 @@ function setup(opts: { decision?: () => string; listen?: GroupListenOptions; thi
     model: mock.model,
     async complete(request: LLMRequest): Promise<LLMResponse> {
       chatRequests.push(JSON.stringify(request))
+      if (opts.failChat) throw new Error('test provider unavailable')
       return mock.complete(request)
     },
   }
-  const thinker = fakeThinker(opts.decision ?? (() => 'reply'), opts.turn)
+  const thinker = fakeThinker(opts.decision ?? (() => 'reply'), opts.turn, opts.interestId)
   const { client, sent } = groupClient()
   const parse = { selfId: 10001, groupListen: true }
   const runtime = assembleRuntime({
-    dbPath: join(freshDir(), 'onebot-group-listen.db'),
+    dbPath: opts.dbPath ?? join(freshDir(), 'onebot-group-listen.db'),
     worldId: 'world_onebot_group_listen',
     provider: chat,
     thinkProvider: opts.thinker === undefined ? thinker.provider : opts.thinker,
@@ -118,6 +121,90 @@ describe('OneBot · group listen parsing', () => {
 })
 
 describe('OneBot · group listening', () => {
+  it('learns only from confirmed voluntary topic replies, and retains evidence on restart and catalog edits', async () => {
+      const dbPath = join(freshDir(), 'topic-history.db')
+      const opts = { dbPath, interestId: 1, listen: { interestWeights: { 'AI 绘画': 0.8 } } }
+      const t = setup(opts)
+      let expectedWeight = 0
+      await t.report.listen()
+      try {
+          const getWeights = createGroupInterests(t.runtime, opts.listen.interestWeights)
+          for (let i = 0; i < 12; i++) {
+              await t.post(100 + i, 20002 + i, '测试消息内容不应写入兴趣账本', false, GROUP + i % 2)
+              await t.settle()
+              expectedWeight = getWeights.current().find(e => e.label === 'AI 绘画')!.weight
+              if (expectedWeight > 0.8) break
+          }
+          assert.ok(expectedWeight > 0.8)
+          const [instance] = t.runtime.persistence.listInstances({ playerId: 'onebot:group-self' })
+          const workspace = t.runtime.runtimeManager.get(instance!.id).workspace
+          const ledger = workspace.integrity!.ledger
+          const sent = t.sent.length
+          assert.equal(ledger.records({ kind: 'fact' }).length, sent)
+          await t.post(990, 22000, '这次直接问你', true)
+          await t.settle()
+          assert.equal(t.sent.length, sent + 1)
+          assert.equal(ledger.records({ kind: 'fact' }).length, sent)
+          assert.ok(!JSON.stringify(ledger.export().contents).includes('测试消息内容不应写入兴趣账本'))
+          assert.ok(workspace.self.evolution!.verifyReplay().ok)
+      } finally { await t.report.close(); t.runtime.close() }
+
+      const reopened = setup({ ...opts, listen: { interestWeights: { 'AI 绘画': 0.8, '观星': 0.2 } } })
+      try {
+          const weights = createGroupInterests(reopened.runtime, { 'AI 绘画': 0.8, '观星': 0.2 }).current()
+          assert.equal(weights.find(e => e.label === 'AI 绘画')?.weight, expectedWeight)
+          assert.equal(reopened.runtime.persistence.listInstances({ playerId: 'onebot:group-self' }).length, 1)
+      } finally { reopened.runtime.close() }
+  })
+
+  it('delivers a chat fallback without treating it as successful interest participation', async () => {
+      const t = setup({ failChat: true, interestId: 1 })
+      await t.report.listen()
+      try {
+          await t.post(749, 20719, '这项技术最近又有更新')
+          await t.settle()
+          assert.equal(t.sent.length, 1)
+          const [instance] = t.runtime.persistence.listInstances({ playerId: 'onebot:group-self' })
+          assert.equal(t.runtime.persistence.loadLedger(instance!.id).records.filter(r => r.kind === 'fact').length, 0)
+      } finally { await t.report.close(); t.runtime.close() }
+  })
+
+  it('reads explicit operator weights and rejects invalid values', () => {
+      assert.deepEqual(groupListenFromEnv({ ONEBOT_GROUP_LISTEN: 'true', ONEBOT_GROUP_INTEREST_WEIGHTS: '{"观星":0.75}' })?.interestWeights, { '观星': 0.75 })
+      for (const raw of ['3', '[]', '{"观星":-1}', '{"观星":"1"}']) assert.throws(() => parseInterestWeights(raw))
+  })
+
+  it('weights the same unmentioned topic at the normal threshold; a silence decision still wins', async () => {
+      for (const [weight, decision, expected] of [[0.9, 'reply', 1], [0.1, 'reply', 0], [0.9, 'silent', 0]] as const) {
+          const t = setup({ interestId: 1, decision: () => decision,
+              listen: { speakThreshold: 0.6, interestWeights: { 'AI 绘画': weight } } })
+          await t.report.listen()
+          try {
+              await t.post(901, 20002, '新模型画出来的人物终于有五根手指了')
+              await t.settle()
+              assert.equal(t.sent.length, expected)
+              assert.match(t.thinkPrompts[0]!, /1\. AI 绘画/)
+          } finally {
+              await t.report.close()
+              t.runtime.close()
+          }
+      }
+  })
+
+  it('unknown interest ids cannot increase willingness and unrelated topics can still be answered', async () => {
+      for (const [threshold, expected] of [[0.6, 0], [0.5, 1]] as const) {
+          const t = setup({ interestId: 999, listen: { speakThreshold: threshold } })
+          await t.report.listen()
+          try {
+              await t.post(902, 20002, '有人知道明天几点开门吗')
+              await t.settle()
+              assert.equal(t.sent.length, expected)
+          } finally {
+              await t.report.close()
+              t.runtime.close()
+          }
+      }
+  })
   it('silent decision: hears everything, sends nothing, writes no one-person memory', async () => {
     const t = setup({ decision: () => 'silent' })
     await t.report.listen()
