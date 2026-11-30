@@ -5,7 +5,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { assembleRuntime } from '../../src/api/runtime-factory.ts'
-import type { RuntimeBundle } from '../../src/api/runtime-factory.ts'
+import type { RuntimeBundle, RuntimeConfig } from '../../src/api/runtime-factory.ts'
 import { MockProvider } from '../../src/conversation/providers/mock.ts'
 import { ManualClock } from '../../src/kernel/util/clock.ts'
 import { MockTransport } from '../../src/adapters/qq/api-client.ts'
@@ -140,6 +140,9 @@ export function makeQQAdapter(transport: MockTransport, proactive = false): QQAd
 /* ────────────────────────────── OneBot 11 ────────────────────────────── */
 
 export interface OneBotRigOptions {
+    conduct?: boolean
+    template?: RuntimeConfig['template']
+    provider?: RuntimeConfig['provider']
   dbPath?: string
   clock?: ManualClock
   /** 网关 API 传输（默认 MockTransport，永不发真实请求） */
@@ -165,7 +168,9 @@ export function makeOneBotRig(opts: OneBotRigOptions = {}): OneBotRig {
   const runtime = assembleRuntime({
     dbPath,
     worldId: 'world_onebot_test',
-    provider: new MockProvider({ mode: 'in-character' }),
+    provider: opts.provider ?? new MockProvider({ mode: 'in-character' }),
+    template: opts.template,
+    conduct: opts.conduct,
     clock,
     onebot: {
       baseUrl: 'http://127.0.0.1:3000',

@@ -138,11 +138,22 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     if (batch.timer) clearTimeout(batch.timer)
     const last = batch.messages[batch.messages.length - 1]!
     const merged: NormalizedMessage = { ...last, text: batch.messages.map((m) => m.text).join('\n') }
+    let conductEvidenceRefs: string[] | undefined
+    if (last.addressing && batch.messages.length > 1) {
+        merged.addressing = {
+            mentionedSelf: batch.messages.some(m => m.addressing?.mentionedSelf),
+            quotedSelf: batch.messages.some(m => m.addressing?.quotedSelf),
+            namedSelf: batch.messages.some(m => m.addressing?.namedSelf),
+            mentionAll: batch.messages.some(m => m.addressing?.mentionAll),
+        }
+        conductEvidenceRefs = batch.messages.flatMap(m =>
+            m.addressing?.quotedSelf && m.replyToMessageId ? [m.platformMessageId, m.replyToMessageId] : [m.platformMessageId])
+    }
     const groupId = listener && last.scene === 'group' ? last.sceneId : null
     try {
       const sceneData = groupId ? listener!.sceneData(groupId, new Set(batch.messages.map((m) => m.platformMessageId))) : []
       const outcome = await runtime.gateway.handleMessage(adapter!, merged, [], undefined,
-        { preAdmitted: true, ...(sceneData.length ? { sceneData } : {}) })
+        { preAdmitted: true, conductEvidenceRefs, ...(sceneData.length ? { sceneData } : {}) })
       if (groupId && outcome.reply && outcome.delivery?.ok) listener!.recordSelf(groupId, outcome.reply)
       // The gateway settles the last message id; settle the earlier ones the same way.
       for (const m of batch.messages.slice(0, -1)) {
@@ -193,7 +204,9 @@ export function createOneBotReportServer(opts: OneBotReportServerOptions): OneBo
     const kind = `message/${message.scene}`
     // Parsed with groupListen: group messages that do not @ the bot arrive too.
     const groupId = message.scene === 'group' ? message.sceneId : null
-    const overheard = groupId !== null && message.raw.mentioned === false
+    // Conduct addressing (quoting or naming the bot) counts as being spoken to, like an @.
+    const addressed = message.addressing?.quotedSelf === true || message.addressing?.namedSelf === true
+    const overheard = groupId !== null && message.raw.mentioned === false && !addressed
     if (overheard && !(listener && listener.listensTo(groupId))) {
       if (!isCommandText(message.text.trim())) return
     }

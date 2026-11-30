@@ -107,9 +107,11 @@ if (handle.groupListener && runtime.thinkProvider) {
     const { topics, learning } = handle.groupListener.interestPolicy
     console.log(`群聊兴趣加权：${topics} 项，Self 检定账本${learning ? '已接入' : '未启用'}`)
 }
+const conductOn = !!runtime.describe().adapters.onebot?.conduct
 console.log(`群聊策略：${gl
   ? `旁听全部消息并自主决定是否接话（${gl.groups?.length ? `群 ${gl.groups.length} 个` : '所有群'}，冷却 ${Math.round((gl.cooldownMs ?? 0) / 1000)}s，每小时最多 ${gl.maxPerHour} 句，阈值 ${gl.speakThreshold}；思考模型：${runtime.thinkProvider ? runtime.thinkProvider.model : '无，只记上下文'}）`
-  : cfg.parse.groupMentionOnly === false ? '每条消息都回应（慎用）' : '仅被 @ 或 /指令时回应'}`)
+  : conductOn ? 'Conduct 已开启，识别 @、直接点名和本群引用，按群节奏回应'
+  : cfg.parse.groupMentionOnly === false ? '每条消息都回应（慎用）' : '仅被 @ 或 /指令时回应'}${gl && conductOn ? '；Conduct 已开启（点名、引用按直接对话处理）' : ''}`)
 console.log(`隐私：${cfg.parse.anonymizeUserIds === false ? '⚠ 直接存 QQ 号' : 'QQ 号哈希为假名后落库'}`)
 console.log(`上报签名：${cfg.secret ? '已启用' : '⚠ 未配置 secret（任何本机进程都能伪造消息）'}`)
 const ownerConsole = await bootConsole(runtime)

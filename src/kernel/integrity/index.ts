@@ -386,6 +386,17 @@ export class Integrity {
     return { seq: rec.seq, ruleHash, version }
   }
 
+    /** Reuse the current registration, including after the ledger has been rehydrated. */
+    ensureRule(actor: string, name: string, rule: unknown): { seq: number; ruleHash: string; version: number } {
+        const version = this.#ruleVersions.get(name)
+        if (version !== undefined) {
+            const ruleHash = contentHash({ name, version, rule })
+            const current = this.#rules.get(ruleHash)
+            if (current) return { seq: current.seq, ruleHash, version }
+        }
+        return this.registerRule(actor, name, rule)
+    }
+
   /**
    * 依据规则作出的决定（显示级别、选哪一局……）。
    * 规则必须已登记，且登记在它所涉及的每一个结果**之前**。
